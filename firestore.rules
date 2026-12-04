@@ -1,0 +1,36 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Live game rooms: guests can host public boards, cast to TV, and buzz in from phones
+    match /rooms/{roomCode} {
+      allow read, write: if true;
+    }
+
+    // Custom Jeopardy boards:
+    // - Anyone (including guests) can read boards marked "public"
+    // - Signed-in users can also read their own "private" boards
+    // - Only signed-in users can create, update, or delete boards they own
+    match /boards/{boardId} {
+      allow read: if resource.data.visibility == 'public'
+                  || (request.auth != null && resource.data.ownerId == request.auth.uid);
+
+      allow create: if request.auth != null
+                    && request.resource.data.ownerId == request.auth.uid
+                    && request.resource.data.visibility in ['public', 'private'];
+
+      allow update: if request.auth != null
+                    && resource.data.ownerId == request.auth.uid
+                    && request.resource.data.ownerId == request.auth.uid
+                    && request.resource.data.visibility in ['public', 'private'];
+
+      allow delete: if request.auth != null
+                    && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Lock down everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
