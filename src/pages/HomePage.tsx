@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Cast,
   Database,
   Download,
   Edit3,
@@ -13,15 +12,13 @@ import {
   Plus,
   Smartphone,
   Tv,
-  Zap,
 } from 'lucide-react';
-import { SoundToggle } from '../components/SoundToggle';
 import { signOutUser } from '../services/authService';
 import { loadAllBoards } from '../services/boardStorage';
 import { getBackendMode } from '../services/firebaseConfig';
 import { createRoom, roomExists } from '../services/gameBackend';
 import { soundEngine } from '../services/soundEngine';
-import type { AuthUser, JeopardyBoard } from '../types/game';
+import { PLAYER_COLORS, type AuthUser, type JeopardyBoard } from '../types/game';
 
 interface HomePageProps {
   user: AuthUser | null;
@@ -68,22 +65,29 @@ export function HomePage({
     setHostError('');
     setCreatingId(board.id);
     try {
-      const room = await createRoom(board);
-      onNavigate(`/host/${room.roomCode}`);
+      const hostId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const savedName = localStorage.getItem('jeopardy_player_name')?.trim();
+      const hostName = savedName || user?.displayName || 'Host';
+      const hostColor = localStorage.getItem('jeopardy_player_color') || PLAYER_COLORS[0];
+
+      const room = await createRoom(board, { id: hostId, name: hostName, color: hostColor });
+      // Auto-join the host's device into the room as a player!
+      sessionStorage.setItem(`jeopardy_player_id_${room.roomCode}`, hostId);
+      onNavigate(`/room/${room.roomCode}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to create room.';
       setHostError(
-        `Firestore error: ${msg}. Make sure your Cloud Firestore rules in Firebase Console (project jeopardy-17699) are published, or switch to Local Demo Mode in Firebase Setup.`
+        `Firestore error: ${msg}. Make sure your Cloud Firestore rules are published, or switch to Local Demo Mode in settings.`
       );
     } finally {
       setCreatingId(null);
     }
   };
 
-  const handleJoinSubmit = async (target: 'play' | 'tv') => {
+  const handleJoinSubmit = async (target: 'room' | 'tv') => {
     const code = joinCode.trim().toUpperCase();
     if (code.length < 3) {
-      setJoinError('Enter the 4-character room code shown on the TV.');
+      setJoinError('Enter the 4-letter room code.');
       return;
     }
     setJoinError('');
@@ -93,8 +97,8 @@ export function HomePage({
       if (!exists) {
         setJoinError(
           backendMode === 'local'
-            ? `Room "${code}" not found in this browser. Start a game in another tab or connect Firebase for multi-device play.`
-            : `Room "${code}" was not found. Double-check the code with your host.`
+            ? `Room "${code}" not found in this browser.`
+            : `Room "${code}" not found. Double-check the code.`
         );
         return;
       }
@@ -128,6 +132,7 @@ export function HomePage({
 
   return (
     <div className="app-shell">
+      {/* CLEAN, SINGLE-ROW MOBILE-FRIENDLY TOPBAR */}
       <header className="topbar">
         <button type="button" className="brand-btn" onClick={() => onNavigate('/')}>
           <span className="brand-mark">
@@ -138,21 +143,15 @@ export function HomePage({
           </span>
         </button>
 
-        <div className="topbar-actions">
-          <button
-            type="button"
-            id="firebase-status-btn"
-            className={`status-chip ${backendMode === 'firebase' ? 'live' : 'demo'}`}
-            onClick={onOpenFirebaseModal}
-            title="Configure Cloud Firestore Sync"
-          >
-            <span className="status-dot" />
-            {backendMode === 'local' ? 'Local Demo Mode' : 'Firestore Live'}
-          </button>
-
+        <div className="topbar-actions" style={{ flexWrap: 'nowrap' }}>
           {installPromptEvent && (
-            <button type="button" id="pwa-install-btn" className="btn btn-sm" onClick={onTriggerInstall}>
-              <Download size={15} /> Install App
+            <button
+              type="button"
+              id="pwa-install-btn"
+              className="btn btn-ghost btn-sm hide-xs"
+              onClick={onTriggerInstall}
+            >
+              <Download size={14} /> Install
             </button>
           )}
 
@@ -161,38 +160,23 @@ export function HomePage({
             id="nav-studio-btn"
             className="btn btn-sm"
             onClick={() => onNavigate('/studio')}
+            title="Board Studio"
           >
-            <Layers size={15} /> Board Studio
+            <Layers size={15} />
+            <span className="hide-xs">Studio</span>
           </button>
 
           {user ? (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-              <span
-                className="status-chip"
-                style={{ color: 'var(--text-primary)', padding: '0.28rem 0.65rem' }}
-                title={user.email || user.displayName || 'Signed in'}
-              >
-                {user.photoURL ? (
-                  <img
-                    src={user.photoURL}
-                    alt=""
-                    width={18}
-                    height={18}
-                    style={{ borderRadius: '50%', objectFit: 'cover' }}
-                  />
-                ) : null}
-                <span>{user.displayName || user.email}</span>
-              </span>
-              <button
-                type="button"
-                id="nav-signout-btn"
-                className="btn btn-ghost btn-sm"
-                onClick={() => signOutUser()}
-                title="Sign out"
-              >
-                <LogOut size={14} /> Sign Out
-              </button>
-            </div>
+            <button
+              type="button"
+              id="nav-signout-btn"
+              className="btn btn-ghost btn-sm"
+              onClick={() => signOutUser()}
+              title={`Signed in as ${user.displayName || user.email} — Click to sign out`}
+            >
+              <LogOut size={14} />
+              <span className="hide-xs">{user.displayName?.split(' ')[0] || 'Sign Out'}</span>
+            </button>
           ) : (
             <button
               type="button"
@@ -204,19 +188,30 @@ export function HomePage({
             </button>
           )}
 
-          <SoundToggle />
+          <button
+            type="button"
+            id="firebase-status-btn"
+            className="btn btn-ghost btn-icon"
+            style={{ width: 34, height: 34 }}
+            onClick={onOpenFirebaseModal}
+            title={backendMode === 'local' ? 'Local Demo Mode (Click to configure)' : 'Firestore Live'}
+            aria-label="Firebase Sync Settings"
+          >
+            <Database size={16} color={backendMode === 'firebase' ? 'var(--emerald-bright)' : 'var(--gold)'} />
+          </button>
         </div>
       </header>
 
       <main className="container">
+        {/* COMPACT HERO + JOIN CARD */}
         <section className="hero-section">
           <div>
-            <p className="hero-kicker">Living Room Broadcast Edition</p>
-            <h1 className="hero-heading">Cast the Board. Buzz from Your Phone.</h1>
+            <p className="hero-kicker">Play Together &middot; Cast to TV or Mobile-Only</p>
+            <h1 className="hero-heading">Phone Buzzers. Big Screen Board.</h1>
             <p className="hero-lead">
-              Turn any TV into a full-screen Jeopardy studio stage while every contestant uses
-              their phone as an ultra-responsive buzzer. Play public &amp; studio boards instantly
-              as a guest, or sign in to build and save your own public or private boards.
+              Host right from your phone and play alongside your friends—cast the board to a Smart
+              TV or keep it mobile-only. Daily Doubles randomize automatically so nobody gets
+              spoiled.
             </p>
             <div className="hero-cta-row">
               {boards[0] && (
@@ -228,7 +223,7 @@ export function HomePage({
                   onClick={() => handleHostBoard(boards[0])}
                 >
                   <Play size={18} />
-                  {creatingId ? 'Starting Studio...' : 'Host Instant Game'}
+                  {creatingId ? 'Creating...' : 'Host a Game'}
                 </button>
               )}
               <button
@@ -237,27 +232,19 @@ export function HomePage({
                 className="btn btn-lg"
                 onClick={() => handleOpenStudio()}
               >
-                <Plus size={18} /> {user ? 'Build Custom Board' : 'Sign In to Make Boards'}
-              </button>
-              <button
-                type="button"
-                id="hero-firebase-btn"
-                className="btn btn-ghost btn-lg"
-                onClick={onOpenFirebaseModal}
-              >
-                <Database size={17} /> Firebase
+                <Plus size={18} /> {user ? 'Custom Board' : 'Create Boards'}
               </button>
             </div>
             {hostError && (
               <p
                 style={{
-                  margin: '1rem 0 0',
-                  padding: '0.75rem 1rem',
+                  margin: '0.85rem 0 0',
+                  padding: '0.7rem 0.9rem',
                   borderRadius: 'var(--radius-sm)',
                   background: 'var(--crimson-soft)',
                   border: '1px solid hsla(354, 76%, 54%, 0.45)',
                   color: '#ffd6da',
-                  fontSize: '0.86rem',
+                  fontSize: '0.84rem',
                   lineHeight: 1.5,
                 }}
               >
@@ -268,46 +255,42 @@ export function HomePage({
 
           <div className="panel join-quick-panel">
             <div>
-              <h2>Join a Live Room</h2>
-              <p style={{ margin: '0.3rem 0 0', fontSize: '0.88rem', color: 'var(--text-secondary)' }}>
-                No account needed for players or TVs—enter the room code to jump straight in.
+              <h2>Join a Room</h2>
+              <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                Enter the 4-letter room code on a phone or Smart TV.
               </p>
             </div>
 
-            <div className="field">
-              <label htmlFor="home-room-code">Room Code</label>
-              <input
-                id="home-room-code"
-                type="text"
-                className="input input-code"
-                maxLength={6}
-                placeholder="ABCD"
-                value={joinCode}
-                onChange={(e) => {
-                  setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
-                  setJoinError('');
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleJoinSubmit('play');
-                }}
-              />
-            </div>
+            <input
+              id="home-room-code"
+              type="text"
+              className="input input-code"
+              maxLength={6}
+              placeholder="ABCD"
+              aria-label="Room Code"
+              value={joinCode}
+              onChange={(e) => {
+                setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+                setJoinError('');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleJoinSubmit('room');
+              }}
+            />
 
             {joinError && (
-              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--crimson)', lineHeight: 1.45 }}>
-                {joinError}
-              </p>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--crimson)' }}>{joinError}</p>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.55rem' }}>
               <button
                 type="button"
                 id="join-as-buzzer-btn"
                 className="btn btn-gold"
                 disabled={checkingJoin}
-                onClick={() => handleJoinSubmit('play')}
+                onClick={() => handleJoinSubmit('room')}
               >
-                <Smartphone size={17} /> Phone Buzzer
+                <Smartphone size={16} /> Join Phone
               </button>
               <button
                 type="button"
@@ -316,24 +299,25 @@ export function HomePage({
                 disabled={checkingJoin}
                 onClick={() => handleJoinSubmit('tv')}
               >
-                <Tv size={17} /> TV Display
+                <Tv size={16} /> TV Board
               </button>
             </div>
           </div>
         </section>
 
+        {/* BOARDS CATALOG */}
         <section aria-labelledby="boards-heading">
           <div className="section-header">
             <div>
-              <h2 id="boards-heading">Choose a Jeopardy Board</h2>
+              <h2 id="boards-heading">Pick a Board</h2>
               <p>
                 {user
-                  ? 'Host your private or public boards, community boards, or studio classics.'
-                  : 'Play any built-in or public community board as a guest — sign in to create your own.'}
+                  ? 'Host your boards, public community boards, or studio classics.'
+                  : 'Play any public or studio board as a guest — sign in to make your own.'}
               </p>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <div className="filter-pill-row">
               <button
                 type="button"
                 className={`btn btn-sm ${filter === 'all' ? 'btn-gold' : 'btn-ghost'}`}
@@ -347,7 +331,7 @@ export function HomePage({
                   className={`btn btn-sm ${filter === 'mine' ? 'btn-gold' : 'btn-ghost'}`}
                   onClick={() => setFilter('mine')}
                 >
-                  My Boards ({myBoardsCount})
+                  Mine ({myBoardsCount})
                 </button>
               )}
               <button
@@ -362,26 +346,25 @@ export function HomePage({
                 className={`btn btn-sm ${filter === 'builtin' ? 'btn-gold' : 'btn-ghost'}`}
                 onClick={() => setFilter('builtin')}
               >
-                Studio Classics
+                Classics
               </button>
             </div>
           </div>
 
           {visibleBoards.length === 0 ? (
-            <div className="panel" style={{ textAlign: 'center', padding: '2.25rem 1.5rem' }}>
-              <p style={{ margin: '0 0 1rem', color: 'var(--text-secondary)' }}>
+            <div className="panel" style={{ textAlign: 'center', padding: '2rem 1.25rem' }}>
+              <p style={{ margin: '0 0 1rem', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
                 {filter === 'mine'
-                  ? "You haven't created any custom boards yet."
-                  : 'No boards in this category yet — be the first to publish a public board!'}
+                  ? "You haven't created any boards yet."
+                  : 'No public community boards here yet.'}
               </p>
               <button type="button" className="btn btn-gold" onClick={() => handleOpenStudio()}>
-                <Plus size={16} /> {user ? 'Create Your First Board' : 'Sign In to Create a Board'}
+                <Plus size={16} /> {user ? 'Create Board' : 'Sign In to Create'}
               </button>
             </div>
           ) : (
             <div className="boards-grid">
               {visibleBoards.map((board) => {
-                const totalClues = board.categories.reduce((acc, c) => acc + c.clues.length, 0);
                 const isMine = Boolean(user && board.ownerId === user.uid);
                 const isPrivate = board.visibility === 'private';
 
@@ -389,32 +372,25 @@ export function HomePage({
                   <article key={board.id} className="board-card">
                     <div>
                       <div className="board-card-meta">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
                           {board.isBuiltIn ? (
                             'Studio Classic'
                           ) : isPrivate ? (
                             <>
-                              <Lock size={12} /> Private (Only You)
+                              <Lock size={12} /> Private
                             </>
                           ) : (
                             <>
-                              <Globe size={12} /> Public &middot; {board.ownerName || board.author || 'Community'}
+                              <Globe size={12} /> Public &middot; {board.ownerName || 'Community'}
                             </>
                           )}
                         </span>
                         <span style={{ color: 'var(--text-muted)' }}>
-                          {board.categories.length} Cats &middot; {totalClues} Clues
+                          {board.categories.length} Categories
                         </span>
                       </div>
                       <h3>{board.title}</h3>
                       <p>{board.description}</p>
-                      <div className="board-cat-pills">
-                        {board.categories.slice(0, 6).map((c) => (
-                          <span key={c.id} className="board-cat-pill">
-                            {c.title}
-                          </span>
-                        ))}
-                      </div>
                     </div>
 
                     <div className="board-card-actions">
@@ -426,13 +402,12 @@ export function HomePage({
                         onClick={() => handleHostBoard(board)}
                       >
                         <Play size={16} />
-                        {creatingId === board.id ? 'Creating...' : 'Host Game'}
+                        {creatingId === board.id ? 'Starting...' : 'Host & Play'}
                       </button>
                       {user && (
                         <button
                           type="button"
                           className="btn btn-ghost"
-                          title={isMine ? 'Edit your board in Board Studio' : 'Remix a copy in Board Studio'}
                           onClick={() => onNavigate(`/studio?edit=${encodeURIComponent(board.id)}`)}
                         >
                           <Edit3 size={15} /> {isMine ? 'Edit' : 'Remix'}
@@ -444,41 +419,6 @@ export function HomePage({
               })}
             </div>
           )}
-        </section>
-
-        <section className="how-it-works" aria-label="How Jeopardy Live Works">
-          <div className="step-card">
-            <div className="step-num">01 &middot; CAST TO TV</div>
-            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Cast size={17} color="var(--gold)" /> Full-Screen Broadcast Stage
-            </h3>
-            <p>
-              Launch the TV Board via Chrome Cast / Web Presentation API, HDMI pop-out window, or
-              by entering the room code on any Smart TV browser.
-            </p>
-          </div>
-
-          <div className="step-card">
-            <div className="step-num">02 &middot; PHONE BUZZERS</div>
-            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Zap size={17} color="var(--gold)" /> Instant Fair Lock-In
-            </h3>
-            <p>
-              Guests scan the TV QR code to turn their phone into a haptic buzzer with authentic
-              early-buzz lockout, Daily Double wagers, and Final Jeopardy answer pads.
-            </p>
-          </div>
-
-          <div className="step-card">
-            <div className="step-num">03 &middot; CLOUD BOARD STUDIO</div>
-            <h3 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <Layers size={17} color="var(--gold)" /> Public &amp; Private Boards
-            </h3>
-            <p>
-              Sign in with Google or Email to build custom Jeopardy boards stored in Cloud
-              Firestore—keep them Private under your account or mark them Public for everyone!
-            </p>
-          </div>
         </section>
       </main>
     </div>

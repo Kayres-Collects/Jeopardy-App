@@ -210,8 +210,11 @@ export function BoardStudioPage({
   const handleHostNow = async () => {
     const saved = await handleSave();
     if (!saved) return;
-    const room = await createRoom(saved);
-    onNavigate(`/host/${room.roomCode}`);
+    const hostId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const hostColor = localStorage.getItem('jeopardy_player_color') || '#e0a426';
+    const room = await createRoom(saved, { id: hostId, name: ownerName, color: hostColor });
+    sessionStorage.setItem(`jeopardy_player_id_${room.roomCode}`, hostId);
+    onNavigate(`/room/${room.roomCode}`);
   };
 
   const handleDeleteBoard = async (id: string) => {

@@ -2,9 +2,8 @@ import { useEffect, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
 import { FirebaseModal } from './components/FirebaseModal';
 import { BoardStudioPage } from './pages/BoardStudioPage';
+import { GameRoomPage } from './pages/GameRoomPage';
 import { HomePage, type BeforeInstallPromptEvent } from './pages/HomePage';
-import { HostPage } from './pages/HostPage';
-import { PlayerPage } from './pages/PlayerPage';
 import { TvPage } from './pages/TvPage';
 import { subscribeAuth } from './services/authService';
 import { initFirebaseIfConfigured } from './services/firebaseConfig';
@@ -75,12 +74,10 @@ export function App() {
 
   return (
     <>
-      {first === 'host' && second ? (
-        <HostPage roomCode={second} onNavigate={navigate} />
+      {(first === 'room' || first === 'host' || first === 'play') && second ? (
+        <GameRoomPage roomCode={second} user={user} onNavigate={navigate} />
       ) : first === 'tv' && second ? (
         <TvPage roomCode={second} onNavigate={navigate} />
-      ) : first === 'play' && second ? (
-        <PlayerPage roomCode={second} onNavigate={navigate} />
       ) : first === 'studio' ? (
         <BoardStudioPage
           initialEditId={route.params.get('edit')}

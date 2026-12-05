@@ -53,7 +53,7 @@ export type GamePhase =
   | 'final_review'
   | 'finished';
 
-export type BuzzerState = 'locked' | 'open' | 'buzzed';
+export type BuzzerState = 'reading' | 'open' | 'answering' | 'revealed' | 'locked';
 
 export interface Player {
   id: string;
@@ -74,6 +74,15 @@ export interface BuzzEntry {
   reactionMs: number;
 }
 
+export interface AnswerAttempt {
+  playerId: string;
+  playerName: string;
+  text: string;
+  correct: boolean;
+  value: number;
+  at: number;
+}
+
 export interface ActiveClueState {
   categoryIndex: number;
   clueIndex: number;
@@ -88,6 +97,7 @@ export interface ActiveClueState {
   dailyDoubleWager?: number | null;
   answerRevealed: boolean;
   attemptedPlayerIds: string[];
+  lastAttempt?: AnswerAttempt | null;
 }
 
 export interface SoundCue {
@@ -107,16 +117,23 @@ export interface SoundCue {
 export interface RoomState {
   roomCode: string;
   createdAt: number;
+  hostPlayerId: string | null;
+  tvConnected: boolean;
+  tvHeartbeatAt: number | null;
   boardId: string;
   board: JeopardyBoard;
+  dailyDoubleClueIds: Record<string, boolean>;
   phase: GamePhase;
   usedClueIds: Record<string, boolean>;
   activeClue: ActiveClueState | null;
   buzzerState: BuzzerState;
+  clueReadingEndsAt: number | null;
   buzzerOpenedAt: number | null;
+  answerEndsAt: number | null;
   buzzQueue: Record<string, BuzzEntry>;
   activeBuzzerPlayerId: string | null;
   controllingPlayerId: string | null;
+  firstPickerNotice: string | null;
   players: Record<string, Player>;
   showQrOnTv: boolean;
   finalTimerEndsAt: number | null;

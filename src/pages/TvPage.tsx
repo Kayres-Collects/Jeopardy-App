@@ -5,7 +5,7 @@ import { QRCodeCard } from '../components/QRCodeCard';
 import { SoundToggle } from '../components/SoundToggle';
 import { buildRouteUrl, requestScreenWakeLock, toggleFullscreen } from '../services/castHelper';
 import { getServerNow } from '../services/firebaseConfig';
-import { subscribeRoom } from '../services/gameBackend';
+import { setTvConnected, subscribeRoom } from '../services/gameBackend';
 import { soundEngine } from '../services/soundEngine';
 import type { RoomState } from '../types/game';
 
@@ -19,6 +19,7 @@ function formatScore(val: number): string {
 }
 
 export function TvPage({ roomCode, onNavigate }: TvPageProps) {
+  const code = roomCode.toUpperCase();
   const [room, setRoom] = useState<RoomState | null>(null);
   const [loading, setLoading] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -27,12 +28,27 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
   const lastSoundIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const unsub = subscribeRoom(roomCode, (next) => {
+    const unsub = subscribeRoom(code, (next) => {
       setRoom(next);
       setLoading(false);
     });
     return unsub;
-  }, [roomCode]);
+  }, [code]);
+
+  // Register this TV display as actively connected so phones hide clue clutter!
+  useEffect(() => {
+    setTvConnected(code, true);
+    const heartbeat = window.setInterval(() => setTvConnected(code, true), 20000);
+    const handleUnload = () => {
+      setTvConnected(code, false);
+    };
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.clearInterval(heartbeat);
+      window.removeEventListener('beforeunload', handleUnload);
+      setTvConnected(code, false);
+    };
+  }, [code]);
 
   // Keep TV awake
   useEffect(() => {
@@ -46,14 +62,12 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
     };
   }, []);
 
-  // Track fullscreen status
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Trigger broadcast studio sound cues automatically on TV
   useEffect(() => {
     if (!room?.lastSound) return;
     if (lastSoundIdRef.current === room.lastSound.id) return;
@@ -64,24 +78,43 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
     }
   }, [room?.lastSound]);
 
-  // Stop Final Jeopardy music if phase changes away from final_clue
   useEffect(() => {
     if (room?.phase !== 'final_clue') {
       soundEngine.stopFinalThinkMusic();
     }
   }, [room?.phase]);
 
-  // Final Jeopardy countdown ticker
+  const needsTicker =
+    (room?.phase === 'clue' && (room.buzzerState === 'reading' || room.buzzerState === 'answering')) ||
+    room?.phase === 'final_clue';
+
   useEffect(() => {
-    if (room?.phase !== 'final_clue' || !room.finalTimerEndsAt) return;
-    const id = window.setInterval(() => setClockNow(getServerNow()), 200);
+    if (!needsTicker) return;
+    const id = window.setInterval(() => setClockNow(getServerNow()), 150);
     return () => window.clearInterval(id);
-  }, [room?.phase, room?.finalTimerEndsAt]);
+  }, [needsTicker]);
 
   const timeLeftSec =
     room?.phase === 'final_clue' && room.finalTimerEndsAt
       ? Math.ceil(Math.max(0, room.finalTimerEndsAt - clockNow) / 1000)
       : 0;
+
+  const readingRemainingMs =
+    room?.phase === 'clue' && room.buzzerState === 'reading' && room.clueReadingEndsAt
+      ? Math.max(0, room.clueReadingEndsAt - clockNow)
+      : 0;
+
+  const answerTimeLeftSec =
+    room?.phase === 'clue' && room.buzzerState === 'answering' && room.answerEndsAt
+      ? Math.ceil(Math.max(0, room.answerEndsAt - clockNow) / 1000)
+      : 0;
+
+  const isBuzzersOpenNow = Boolean(
+    room?.phase === 'clue' &&
+      room.activeClue &&
+      !room.activeClue.isDailyDouble &&
+      (room.buzzerState === 'open' || (room.buzzerState === 'reading' && readingRemainingMs <= 0))
+  );
 
   const handleToggleFs = async () => {
     soundEngine.unlock();
@@ -96,7 +129,7 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
     return (
       <div className="tv-stage" style={{ alignItems: 'center', justifyContent: 'center' }}>
         <p style={{ fontFamily: 'var(--font-display)', fontSize: '1.8rem', letterSpacing: '0.1em' }}>
-          TUNING INTO STUDIO {roomCode.toUpperCase()}...
+          TUNING INTO STUDIO {code}...
         </p>
       </div>
     );
@@ -105,12 +138,12 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
   if (!room) {
     return (
       <div className="tv-stage" style={{ alignItems: 'center', justifyContent: 'center', gap: '1rem' }}>
-        <h1 className="tv-show-title">Room "{roomCode.toUpperCase()}" Not Found</h1>
+        <h1 className="tv-show-title">Room &ldquo;{code}&rdquo; Not Found</h1>
         <p style={{ color: 'var(--text-secondary)', margin: 0 }}>
-          Verify the 4-letter code on the Host screen or start a new game.
+          Verify the 4-letter code on the Host&apos;s phone or start a new game.
         </p>
         <button type="button" className="btn btn-gold" onClick={() => onNavigate('/')}>
-          Back to Studio Lobby
+          Back to Home
         </button>
       </div>
     );
@@ -118,27 +151,31 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
 
   const players = Object.values(room.players).sort((a, b) => a.joinedAt - b.joinedAt);
   const rankedPlayers = [...players].sort((a, b) => b.score - a.score);
-  const joinUrl = buildRouteUrl(`/play/${room.roomCode}`);
+  const joinUrl = buildRouteUrl(`/room/${room.roomCode}`);
+  const controllingPlayer = room.controllingPlayerId ? room.players[room.controllingPlayerId] : null;
   const activeBuzzPlayer = room.activeBuzzerPlayerId ? room.players[room.activeBuzzerPlayerId] : null;
   const ddPlayer = room.activeClue?.dailyDoublePlayerId
     ? room.players[room.activeClue.dailyDoublePlayerId]
     : null;
-  const finalRevealPlayer = room.finalRevealPlayerId ? room.players[room.finalRevealPlayerId] : null;
 
   return (
     <div
       ref={stageRef}
-      className={`tv-stage ${room.phase === 'clue' && room.buzzerState === 'open' ? 'buzzers-open' : ''}`}
+      className={`tv-stage ${isBuzzersOpenNow ? 'buzzers-open' : ''}`}
       onClick={() => soundEngine.unlock()}
     >
-      {/* Authentic studio perimeter buzzer lights */}
+      {/* Authentic studio perimeter lights when buzzers are open */}
       <div className="tv-perimeter-light left" aria-hidden="true" />
       <div className="tv-perimeter-light right" aria-hidden="true" />
 
       <header className="tv-header">
         <div className="tv-title-group">
           <h1 className="tv-show-title">JEOPARDY LIVE</h1>
-          <span className="tv-board-subtitle">{room.board.title}</span>
+          <span className="tv-board-subtitle">
+            {room.phase === 'board' && controllingPlayer
+              ? `${controllingPlayer.name.toUpperCase()}'S TURN TO PICK`
+              : room.board.title}
+          </span>
         </div>
 
         <div className="tv-header-right">
@@ -161,44 +198,61 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
       </header>
 
       <main className="tv-main">
-        {/* LOBBY PHASE */}
+        {/* LOBBY PHASE: BIG QR CODE & LIVE JOINING PLAYERS */}
         {room.phase === 'lobby' && (
           <div className="tv-lobby">
             <div>
               <p className="hero-kicker" style={{ marginBottom: '0.4rem' }}>
-                Scan QR Code or Enter Room Code on Your Phone
+                Scan QR Code with Your Phone to Join
               </p>
               <div className="tv-lobby-code">{room.roomCode}</div>
               <p style={{ fontSize: '1.15rem', color: 'var(--text-secondary)', margin: 0, maxWidth: '42ch' }}>
-                {room.board.title} &mdash; {room.board.categories.length} categories ready on the
-                stage. Contestants join below:
+                {room.board.title} &mdash; Host is already in! Everyone else scan the QR code or
+                enter room code <strong>{room.roomCode}</strong>.
               </p>
 
               <div className="tv-lobby-players">
-                {players.length === 0 ? (
-                  <div className="tv-lobby-chip" style={{ opacity: 0.72 }}>
-                    Waiting for contestants to connect their phone buzzers...
+                {players.map((p) => (
+                  <div key={p.id} className="tv-lobby-chip">
+                    <span className="player-swatch" style={{ background: p.color }} />
+                    <span>{p.name}</span>
                   </div>
-                ) : (
-                  players.map((p) => (
-                    <div key={p.id} className="tv-lobby-chip">
-                      <span className="player-swatch" style={{ background: p.color }} />
-                      <span>{p.name}</span>
-                    </div>
-                  ))
-                )}
+                ))}
               </div>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.8rem' }}>
-              <QRCodeCard url={joinUrl} size={240} caption="Scan to Join Buzzer" />
+              <QRCodeCard url={joinUrl} size={250} caption="Scan to Join Game" />
             </div>
           </div>
         )}
 
         {/* BOARD PHASE */}
         {room.phase === 'board' && (
-          <JeopardyBoardGrid board={room.board} usedClueIds={room.usedClueIds} mode="tv" />
+          <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+            {room.firstPickerNotice && (
+              <div
+                style={{
+                  textAlign: 'center',
+                  padding: '0.45rem 1rem',
+                  borderRadius: 8,
+                  background: 'var(--gold-soft)',
+                  border: '1px solid var(--border-gold)',
+                  color: 'var(--gold-bright)',
+                  fontFamily: 'var(--font-display)',
+                  fontSize: '1.35rem',
+                  fontWeight: 800,
+                  letterSpacing: '0.08em',
+                  textTransform: 'uppercase',
+                }}
+              >
+                {room.firstPickerNotice}
+              </div>
+            )}
+            <div style={{ flex: 1, minHeight: 0 }}>
+              <JeopardyBoardGrid board={room.board} usedClueIds={room.usedClueIds} mode="tv" />
+            </div>
+          </div>
         )}
 
         {/* DAILY DOUBLE WAGER PHASE */}
@@ -224,13 +278,23 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
         {/* ACTIVE CLUE PHASE */}
         {room.phase === 'clue' && room.activeClue && (
           <div className="tv-clue-screen">
-            {!room.activeClue.isDailyDouble && (
-              <div className={`tv-buzzer-status ${room.buzzerState}`}>
-                {room.buzzerState === 'open' && 'BUZZERS OPEN'}
-                {room.buzzerState === 'locked' && 'WAIT FOR HOST'}
-                {room.buzzerState === 'buzzed' && activeBuzzPlayer && `BUZZED: ${activeBuzzPlayer.name}`}
-              </div>
-            )}
+            {/* Live Buzzer / Answering Pill */}
+            <div
+              className={`tv-buzzer-status ${
+                isBuzzersOpenNow
+                  ? 'open'
+                  : room.buzzerState === 'answering'
+                    ? 'buzzed'
+                    : 'locked'
+              }`}
+            >
+              {isBuzzersOpenNow &&
+                (room.activeClue.attemptedPlayerIds.length > 0 ? 'OPEN FOR STEAL!' : 'BUZZERS OPEN!')}
+              {room.buzzerState === 'reading' && !isBuzzersOpenNow && 'GET READY...'}
+              {room.buzzerState === 'answering' &&
+                `${(activeBuzzPlayer || ddPlayer)?.name || 'Player'} ANSWERING (${answerTimeLeftSec}s)`}
+              {(room.buzzerState === 'revealed' || room.buzzerState === 'locked') && 'ANSWER REVEALED'}
+            </div>
 
             <div className="tv-clue-eyebrow">
               {room.activeClue.categoryTitle} &middot;{' '}
@@ -240,50 +304,72 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
             </div>
 
             {room.activeClue.imageUrl && (
-              <img
-                src={room.activeClue.imageUrl}
-                alt="Clue visual"
-                className="tv-clue-image"
-              />
+              <img src={room.activeClue.imageUrl} alt="Clue visual" className="tv-clue-image" />
             )}
 
             <p className="tv-clue-text">{room.activeClue.clue}</p>
 
+            {/* Steal / Attempt Feedback */}
+            {room.activeClue.lastAttempt && !room.activeClue.lastAttempt.correct && (
+              <div
+                style={{
+                  marginTop: '1.4rem',
+                  padding: '0.7rem 1.4rem',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'var(--crimson-soft)',
+                  border: '1px solid hsla(354, 76%, 54%, 0.45)',
+                  fontSize: 'clamp(1rem, 1.8vw, 1.45rem)',
+                  fontWeight: 700,
+                }}
+              >
+                {room.activeClue.lastAttempt.playerName} answered &ldquo;
+                {room.activeClue.lastAttempt.text}&rdquo; &mdash; Incorrect!
+                {!room.activeClue.answerRevealed ? ' Buzz in to STEAL!' : ''}
+              </div>
+            )}
+
+            {/* Revealed Official Answer */}
             {room.activeClue.answerRevealed && (
-              <div className="tv-answer-banner">{room.activeClue.answer}</div>
+              <div className="tv-answer-banner">
+                {room.activeClue.lastAttempt?.correct && (
+                  <div style={{ fontSize: '0.68em', color: 'var(--emerald-bright)', marginBottom: '0.25rem' }}>
+                    {room.activeClue.lastAttempt.playerName} GOT IT RIGHT (+$
+                    {room.activeClue.lastAttempt.value.toLocaleString()})!
+                  </div>
+                )}
+                {room.activeClue.answer}
+              </div>
             )}
           </div>
         )}
 
-        {/* FINAL JEOPARDY: CATEGORY & WAGER */}
+        {/* FINAL JEOPARDY: WAGER */}
         {(room.phase === 'final_category' || room.phase === 'final_wager') && (
           <div className="tv-clue-screen">
             <div className="tv-clue-eyebrow">FINAL JEOPARDY CATEGORY</div>
             <h2 className="tv-dd-title" style={{ fontSize: 'clamp(2.6rem, 6vw, 5.2rem)' }}>
               {room.board.finalJeopardy.category}
             </h2>
-            {room.phase === 'final_wager' && (
-              <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '1rem', alignItems: 'center' }}>
-                <p style={{ margin: 0, fontSize: '1.25rem', color: 'var(--text-secondary)' }}>
-                  Submit your secret wager on your phone!
-                </p>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', justifyContent: 'center' }}>
-                  {players.map((p) => {
-                    const locked = p.finalWager !== null && p.finalWager !== undefined;
-                    return (
-                      <span
-                        key={p.id}
-                        className={`status-chip ${locked ? 'live' : ''}`}
-                        style={{ fontSize: '0.95rem', padding: '0.45rem 0.9rem' }}
-                      >
-                        <span className="status-dot" />
-                        {p.name}: {locked ? 'Wager Locked' : 'Thinking...'}
-                      </span>
-                    );
-                  })}
-                </div>
+            <div style={{ marginTop: '2rem', display: 'flex', flexDirection: 'column', gap: '1rem', alignItems: 'center' }}>
+              <p style={{ margin: 0, fontSize: '1.25rem', color: 'var(--text-secondary)' }}>
+                Submit your secret wager on your phone!
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', justifyContent: 'center' }}>
+                {players.map((p) => {
+                  const locked = p.finalWager !== null && p.finalWager !== undefined;
+                  return (
+                    <span
+                      key={p.id}
+                      className={`status-chip ${locked ? 'live' : ''}`}
+                      style={{ fontSize: '0.95rem', padding: '0.45rem 0.9rem' }}
+                    >
+                      <span className="status-dot" />
+                      {p.name}: {locked ? 'Wager Locked' : 'Thinking...'}
+                    </span>
+                  );
+                })}
               </div>
-            )}
+            </div>
           </div>
         )}
 
@@ -333,70 +419,39 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
           </div>
         )}
 
-        {/* FINAL JEOPARDY: REVIEW REVEALS */}
+        {/* FINAL JEOPARDY: REVIEW */}
         {room.phase === 'final_review' && (
           <div className="tv-clue-screen">
             <div className="tv-clue-eyebrow">FINAL JEOPARDY RESULTS</div>
             <p
               style={{
-                fontSize: 'clamp(1.1rem, 1.8vw, 1.5rem)',
+                fontSize: 'clamp(1.2rem, 2vw, 1.8rem)',
                 color: 'var(--gold-bright)',
                 margin: '0 0 1.5rem',
                 fontWeight: 700,
               }}
             >
-              Correct Response: {room.board.finalJeopardy.answer}
+              Correct Answer: {room.board.finalJeopardy.answer}
             </p>
-
-            {finalRevealPlayer ? (
-              <div
-                className="panel"
-                style={{
-                  width: 'min(640px, 90%)',
-                  textAlign: 'center',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '0.85rem',
-                }}
-              >
-                <div
-                  style={{
-                    fontFamily: 'var(--font-display)',
-                    fontSize: '2.1rem',
-                    fontWeight: 800,
-                    letterSpacing: '0.08em',
-                    color: finalRevealPlayer.color,
-                  }}
-                >
-                  {finalRevealPlayer.name}
-                </div>
-                <div style={{ fontFamily: 'var(--font-clue)', fontSize: '1.8rem' }}>
-                  “{finalRevealPlayer.finalAnswer || 'No response submitted'}”
-                </div>
-                {(room.finalRevealStage === 'wager' || room.finalRevealStage === 'graded') && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', justifyContent: 'center', maxWidth: 960 }}>
+              {players.map((p) => (
+                <div key={p.id} className="panel" style={{ minWidth: 220, textAlign: 'center' }}>
+                  <div style={{ fontWeight: 800, color: p.color, fontSize: '1.15rem' }}>{p.name}</div>
+                  <div style={{ fontFamily: 'var(--font-clue)', fontSize: '1.1rem', margin: '0.4rem 0' }}>
+                    &ldquo;{p.finalAnswer || 'No response'}&rdquo;
+                  </div>
                   <div
                     style={{
                       fontFamily: 'var(--font-display)',
-                      fontSize: '1.6rem',
-                      color:
-                        finalRevealPlayer.finalJudged === 'correct'
-                          ? 'var(--emerald-bright)'
-                          : finalRevealPlayer.finalJudged === 'incorrect'
-                            ? 'var(--crimson)'
-                            : 'var(--gold)',
+                      fontSize: '1.25rem',
+                      color: p.finalJudged === 'correct' ? 'var(--emerald-bright)' : 'var(--crimson)',
                     }}
                   >
-                    Wager: ${(finalRevealPlayer.finalWager || 0).toLocaleString()}
-                    {finalRevealPlayer.finalJudged === 'correct' && ' — CORRECT!'}
-                    {finalRevealPlayer.finalJudged === 'incorrect' && ' — INCORRECT'}
+                    {p.finalJudged === 'correct' ? '+' : '-'}${(p.finalWager || 0).toLocaleString()}
                   </div>
-                )}
-              </div>
-            ) : (
-              <p style={{ color: 'var(--text-secondary)', fontSize: '1.2rem' }}>
-                Host is revealing contestant responses...
-              </p>
-            )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -450,7 +505,7 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
                   {formatScore(p.score)}
                 </div>
                 <div className="tv-podium-name">
-                  {isBuzzed ? '★ ' : ''}
+                  {isBuzzed ? '★ ' : isControlling && room.phase === 'board' ? '▸ ' : ''}
                   {p.name}
                 </div>
               </div>
@@ -459,7 +514,7 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
         </footer>
       )}
 
-      {/* Optional On-Demand QR Code Overlay (when host toggles QR mid-game so late players can join) */}
+      {/* Optional Mid-Game QR Overlay */}
       {room.showQrOnTv && room.phase !== 'lobby' && (
         <div className="tv-qr-modal">
           <div
@@ -479,7 +534,7 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
                 JOIN ROOM {room.roomCode}
               </span>
             </div>
-            <QRCodeCard url={joinUrl} size={240} caption="Scan with Phone to Join Buzzer" />
+            <QRCodeCard url={joinUrl} size={240} caption="Scan with Phone to Join Game" />
           </div>
         </div>
       )}

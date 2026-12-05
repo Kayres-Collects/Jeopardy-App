@@ -9,17 +9,23 @@ import {
 } from 'firebase/firestore';
 import type {
   ActiveClueState,
+  AnswerAttempt,
   BuzzEntry,
   JeopardyBoard,
   Player,
   RoomState,
   SoundCue,
 } from '../types/game';
+import { isAnswerCorrect } from './answerMatcher';
 import { getFirebaseFirestore, getServerNow } from './firebaseConfig';
 
 const LOCAL_ROOM_PREFIX = 'jeopardy_room_v1_';
 const CHANNEL_NAME = 'jeopardy_live_sync_v1';
 const ROOM_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+const READING_BEAT_MS = 2200;
+const ANSWER_TIMEOUT_MS = 16000;
+const DD_ANSWER_TIMEOUT_MS = 22000;
 
 let broadcastChannel: BroadcastChannel | null = null;
 function getLocalChannel(): BroadcastChannel | null {
@@ -50,17 +56,68 @@ function makeSoundCue(type: SoundCue['type']): SoundCue {
   };
 }
 
+/**
+ * Randomly generates hidden Daily Double locations right when the game starts,
+ * weighted realistically toward rows 2–5 (just like authentic Jeopardy) so even the
+ * playing Host never knows where they are!
+ */
+function generateRandomDailyDoubles(board: JeopardyBoard): Record<string, boolean> {
+  const candidates: { id: string; catIdx: number; weight: number }[] = [];
+  board.categories.forEach((cat, catIdx) => {
+    cat.clues.forEach((clue, rowIdx) => {
+      if (clue.clue.trim() || clue.answer.trim()) {
+        // Weight deeper rows more heavily (row 0 = 1, row 1 = 2, row 2 = 4, row 3 = 5, row 4 = 4)
+        const weights = [1, 2, 4, 5, 4];
+        candidates.push({ id: clue.id, catIdx, weight: weights[rowIdx] ?? 3 });
+      }
+    });
+  });
+
+  if (candidates.length === 0) return {};
+
+  const targetCount = candidates.length >= 20 ? 2 : 1;
+  const chosen: Record<string, boolean> = {};
+  const usedCats = new Set<number>();
+
+  for (let pick = 0; pick < targetCount; pick++) {
+    const pool = candidates.filter((c) => !chosen[c.id] && (usedCats.size < board.categories.length ? !usedCats.has(c.catIdx) : true));
+    if (pool.length === 0) break;
+    const totalWeight = pool.reduce((sum, c) => sum + c.weight, 0);
+    let r = Math.random() * totalWeight;
+    let selected = pool[pool.length - 1];
+    for (const item of pool) {
+      r -= item.weight;
+      if (r <= 0) {
+        selected = item;
+        break;
+      }
+    }
+    chosen[selected.id] = true;
+    usedCats.add(selected.catIdx);
+  }
+
+  return chosen;
+}
+
 function normalizeRoom(raw: RoomState | null): RoomState | null {
   if (!raw) return null;
   return {
     ...raw,
+    hostPlayerId: raw.hostPlayerId ?? null,
+    tvConnected: Boolean(raw.tvConnected),
+    tvHeartbeatAt: raw.tvHeartbeatAt ?? null,
+    dailyDoubleClueIds: raw.dailyDoubleClueIds || {},
     usedClueIds: raw.usedClueIds || {},
     buzzQueue: raw.buzzQueue || {},
     players: raw.players || {},
+    clueReadingEndsAt: raw.clueReadingEndsAt ?? null,
+    answerEndsAt: raw.answerEndsAt ?? null,
+    firstPickerNotice: raw.firstPickerNotice ?? null,
     activeClue: raw.activeClue
       ? {
           ...raw.activeClue,
           attemptedPlayerIds: raw.activeClue.attemptedPlayerIds || [],
+          lastAttempt: raw.activeClue.lastAttempt ?? null,
         }
       : null,
   };
@@ -127,22 +184,48 @@ async function mutateRoom(
   return updateLocalRoom(code, updater);
 }
 
-export async function createRoom(board: JeopardyBoard): Promise<RoomState> {
+export async function createRoom(
+  board: JeopardyBoard,
+  hostPlayer: { id: string; name: string; color: string }
+): Promise<RoomState> {
   const roomCode = generateRoomCode();
+  const now = getServerNow();
+
+  const hostAsPlayer: Player = {
+    id: hostPlayer.id,
+    name: hostPlayer.name.trim() || 'Host',
+    color: hostPlayer.color,
+    score: 0,
+    connected: true,
+    joinedAt: now,
+    finalWager: null,
+    finalAnswer: null,
+    finalJudged: null,
+  };
+
   const initialRoom: RoomState = stripUndefined({
     roomCode,
-    createdAt: getServerNow(),
+    createdAt: now,
+    hostPlayerId: hostPlayer.id,
+    tvConnected: false,
+    tvHeartbeatAt: null,
     boardId: board.id,
     board,
+    dailyDoubleClueIds: {},
     phase: 'lobby',
     usedClueIds: {},
     activeClue: null,
     buzzerState: 'locked',
+    clueReadingEndsAt: null,
     buzzerOpenedAt: null,
+    answerEndsAt: null,
     buzzQueue: {},
     activeBuzzerPlayerId: null,
-    controllingPlayerId: null,
-    players: {},
+    controllingPlayerId: hostPlayer.id,
+    firstPickerNotice: null,
+    players: {
+      [hostPlayer.id]: hostAsPlayer,
+    },
     showQrOnTv: true,
     finalTimerEndsAt: null,
     finalRevealPlayerId: null,
@@ -157,6 +240,28 @@ export async function createRoom(board: JeopardyBoard): Promise<RoomState> {
     writeLocalRoom(initialRoom);
   }
   return initialRoom;
+}
+
+export async function setTvConnected(roomCode: string, connected: boolean): Promise<void> {
+  const code = roomCode.toUpperCase();
+  const now = getServerNow();
+  const db = getFirebaseFirestore();
+  if (db) {
+    try {
+      await updateDoc(doc(db, 'rooms', code), {
+        tvConnected: connected,
+        tvHeartbeatAt: connected ? now : null,
+      });
+    } catch {
+      // ignore if room does not exist
+    }
+    return;
+  }
+  updateLocalRoom(code, (r) => ({
+    ...r,
+    tvConnected: connected,
+    tvHeartbeatAt: connected ? now : null,
+  }));
 }
 
 export async function roomExists(roomCode: string): Promise<boolean> {
@@ -191,7 +296,6 @@ export function subscribeRoom(
     );
   }
 
-  // Local Demo Mode: sync in same tab + across tabs
   let setForCode = localListeners.get(code);
   if (!setForCode) {
     setForCode = new Set();
@@ -256,6 +360,25 @@ export async function joinRoom(
   return joined;
 }
 
+export async function updatePlayerProfile(
+  roomCode: string,
+  playerId: string,
+  name: string,
+  color: string
+): Promise<void> {
+  await mutateRoom(roomCode, (r) => {
+    const p = r.players[playerId];
+    if (!p) return null;
+    return {
+      ...r,
+      players: {
+        ...r.players,
+        [playerId]: { ...p, name: name.trim() || p.name, color },
+      },
+    };
+  });
+}
+
 export async function removePlayer(roomCode: string, playerId: string): Promise<void> {
   const code = roomCode.toUpperCase();
   const db = getFirebaseFirestore();
@@ -286,46 +409,61 @@ export async function adjustPlayerScore(roomCode: string, playerId: string, delt
   });
 }
 
-export async function setPlayerScore(roomCode: string, playerId: string, score: number): Promise<void> {
-  await mutateRoom(roomCode, (r) => {
-    const p = r.players[playerId];
-    if (!p) return null;
-    return {
-      ...r,
-      players: {
-        ...r.players,
-        [playerId]: { ...p, score },
-      },
-    };
-  });
-}
-
+/**
+ * Starts the game:
+ * 1. Randomly generates hidden Daily Double locations across the board.
+ * 2. Randomly chooses the first player to pick a square from everyone in the lobby!
+ */
 export async function startGame(roomCode: string): Promise<void> {
   const sound = makeSoundCue('board_start');
-  await mutateRoom(roomCode, (r) => ({
-    ...r,
-    phase: 'board',
-    showQrOnTv: false,
-    controllingPlayerId: r.controllingPlayerId || Object.keys(r.players)[0] || null,
-    lastSound: sound,
-  }));
+  await mutateRoom(roomCode, (r) => {
+    const playerList = Object.values(r.players);
+    const randomStarter =
+      playerList.length > 0
+        ? playerList[Math.floor(Math.random() * playerList.length)]
+        : null;
+    const dailyDoubleClueIds = generateRandomDailyDoubles(r.board);
+
+    return {
+      ...r,
+      phase: 'board',
+      showQrOnTv: false,
+      dailyDoubleClueIds,
+      controllingPlayerId: randomStarter?.id || null,
+      firstPickerNotice: randomStarter ? `${randomStarter.name} was randomly chosen to pick first!` : null,
+      lastSound: sound,
+    };
+  });
 }
 
 export async function selectClue(
   roomCode: string,
   categoryIndex: number,
-  clueIndex: number
+  clueIndex: number,
+  selectorPlayerId?: string
 ): Promise<void> {
+  const now = getServerNow();
   await mutateRoom(roomCode, (r) => {
+    if (r.phase !== 'board') return null;
     const cat = r.board.categories[categoryIndex];
     const clue = cat?.clues[clueIndex];
-    if (!cat || !clue) return null;
+    if (!cat || !clue || r.usedClueIds[clue.id]) return null;
 
-    const isDD = Boolean(clue.isDailyDouble);
+    // Enforce turn-based picking (only controlling player or host fallback can pick)
+    if (
+      selectorPlayerId &&
+      r.controllingPlayerId &&
+      selectorPlayerId !== r.controllingPlayerId &&
+      selectorPlayerId !== r.hostPlayerId
+    ) {
+      return null;
+    }
+
+    const isDD = Boolean(r.dailyDoubleClueIds[clue.id]);
     const ddPlayerId =
       r.controllingPlayerId && r.players[r.controllingPlayerId]
         ? r.controllingPlayerId
-        : Object.keys(r.players)[0] || null;
+        : selectorPlayerId || Object.keys(r.players)[0] || null;
 
     const activeClue: ActiveClueState = {
       categoryIndex,
@@ -341,14 +479,18 @@ export async function selectClue(
       dailyDoubleWager: null,
       answerRevealed: false,
       attemptedPlayerIds: [],
+      lastAttempt: null,
     };
 
     return {
       ...r,
       phase: isDD ? 'daily_double_wager' : 'clue',
+      firstPickerNotice: null,
       activeClue,
-      buzzerState: 'locked',
-      buzzerOpenedAt: null,
+      buzzerState: isDD ? 'locked' : 'reading',
+      clueReadingEndsAt: isDD ? null : now + READING_BEAT_MS,
+      buzzerOpenedAt: isDD ? null : now + READING_BEAT_MS,
+      answerEndsAt: null,
       buzzQueue: {},
       activeBuzzerPlayerId: isDD ? ddPlayerId : null,
       lastSound: makeSoundCue(isDD ? 'daily_double' : 'clue_open'),
@@ -356,26 +498,16 @@ export async function selectClue(
   });
 }
 
-export async function setDailyDoublePlayer(roomCode: string, playerId: string): Promise<void> {
-  await mutateRoom(roomCode, (r) => {
-    if (!r.activeClue) return null;
-    return {
-      ...r,
-      controllingPlayerId: playerId,
-      activeBuzzerPlayerId: playerId,
-      activeClue: { ...r.activeClue, dailyDoublePlayerId: playerId },
-    };
-  });
-}
-
 export async function submitDailyDoubleWager(roomCode: string, wager: number): Promise<void> {
   const cleanWager = Math.max(5, Math.floor(wager));
+  const now = getServerNow();
   await mutateRoom(roomCode, (r) => {
-    if (!r.activeClue) return null;
+    if (!r.activeClue || r.phase !== 'daily_double_wager') return null;
     return {
       ...r,
       phase: 'clue',
-      buzzerState: 'buzzed',
+      buzzerState: 'answering',
+      answerEndsAt: now + DD_ANSWER_TIMEOUT_MS,
       lastSound: makeSoundCue('clue_open'),
       activeClue: {
         ...r.activeClue,
@@ -384,45 +516,6 @@ export async function submitDailyDoubleWager(roomCode: string, wager: number): P
       },
     };
   });
-}
-
-export async function openBuzzers(roomCode: string): Promise<void> {
-  const now = getServerNow();
-  const code = roomCode.toUpperCase();
-  const db = getFirebaseFirestore();
-  if (db) {
-    await updateDoc(doc(db, 'rooms', code), {
-      buzzerState: 'open',
-      buzzerOpenedAt: now,
-      buzzQueue: {},
-      activeBuzzerPlayerId: null,
-    });
-    return;
-  }
-  updateLocalRoom(code, (r) => ({
-    ...r,
-    buzzerState: 'open',
-    buzzerOpenedAt: now,
-    buzzQueue: {},
-    activeBuzzerPlayerId: null,
-  }));
-}
-
-export async function lockBuzzers(roomCode: string): Promise<void> {
-  const code = roomCode.toUpperCase();
-  const db = getFirebaseFirestore();
-  if (db) {
-    await updateDoc(doc(db, 'rooms', code), {
-      buzzerState: 'locked',
-      activeBuzzerPlayerId: null,
-    });
-    return;
-  }
-  updateLocalRoom(code, (r) => ({
-    ...r,
-    buzzerState: 'locked',
-    activeBuzzerPlayerId: null,
-  }));
 }
 
 export async function buzzIn(
@@ -435,10 +528,15 @@ export async function buzzIn(
   let reactionMs = 0;
 
   await mutateRoom(roomCode, (r) => {
-    const attempted = r.activeClue?.attemptedPlayerIds || [];
+    if (r.phase !== 'clue' || !r.activeClue || r.activeClue.isDailyDouble) return null;
+    const attempted = r.activeClue.attemptedPlayerIds || [];
     if (attempted.includes(playerId)) return null;
 
-    const openedAt = r.buzzerOpenedAt || now;
+    const isOpen =
+      r.buzzerState === 'open' ||
+      (r.buzzerState === 'reading' && now >= (r.clueReadingEndsAt || 0));
+
+    const openedAt = r.buzzerOpenedAt || r.clueReadingEndsAt || now;
     reactionMs = Math.max(0, Math.round(now - openedAt));
     const entry: BuzzEntry = r.buzzQueue[playerId] || {
       playerId,
@@ -452,12 +550,13 @@ export async function buzzIn(
       [playerId]: entry,
     };
 
-    if (r.buzzerState === 'open' && !r.activeBuzzerPlayerId) {
+    if (isOpen && !r.activeBuzzerPlayerId) {
       accepted = true;
       return {
         ...r,
-        buzzerState: 'buzzed',
+        buzzerState: 'answering',
         activeBuzzerPlayerId: playerId,
+        answerEndsAt: now + ANSWER_TIMEOUT_MS,
         buzzQueue: nextQueue,
         lastSound: makeSoundCue('buzz_in'),
       };
@@ -472,68 +571,147 @@ export async function buzzIn(
   return { accepted, reactionMs };
 }
 
-export async function judgeBuzzer(roomCode: string, correct: boolean): Promise<void> {
+export async function submitTypedAnswer(
+  roomCode: string,
+  playerId: string,
+  answerText: string
+): Promise<{ correct: boolean }> {
+  const now = getServerNow();
+  let wasCorrect = false;
+
   await mutateRoom(roomCode, (r) => {
+    if (r.phase !== 'clue' || !r.activeClue || r.buzzerState !== 'answering') return null;
     const active = r.activeClue;
-    const playerId = r.activeBuzzerPlayerId || active?.dailyDoublePlayerId;
-    if (!active || !playerId || !r.players[playerId]) return null;
+    const answeringId = active.isDailyDouble ? active.dailyDoublePlayerId : r.activeBuzzerPlayerId;
+    if (!answeringId || answeringId !== playerId || !r.players[playerId]) return null;
+
+    const player = r.players[playerId];
+    const trimmed = answerText.trim();
+    const correct = trimmed.length > 0 && isAnswerCorrect(trimmed, active.answer);
+    wasCorrect = correct;
 
     const delta = correct ? active.value : -active.value;
     const updatedPlayer: Player = {
-      ...r.players[playerId],
-      score: r.players[playerId].score + delta,
+      ...player,
+      score: player.score + delta,
     };
     const players = { ...r.players, [playerId]: updatedPlayer };
+
+    const attempt: AnswerAttempt = {
+      playerId,
+      playerName: player.name,
+      text: trimmed || '(No answer)',
+      correct,
+      value: active.value,
+      at: now,
+    };
 
     if (correct) {
       return {
         ...r,
         players,
-        controllingPlayerId: playerId,
-        buzzerState: 'locked',
+        controllingPlayerId: playerId, // Winner picks next (or goes again!)
+        buzzerState: 'revealed',
         activeBuzzerPlayerId: null,
-        activeClue: { ...active, answerRevealed: true },
+        answerEndsAt: null,
+        activeClue: {
+          ...active,
+          answerRevealed: true,
+          lastAttempt: attempt,
+        },
         usedClueIds: { ...r.usedClueIds, [active.clueId]: true },
         lastSound: makeSoundCue('correct'),
       };
     }
 
+    // Incorrect response -> deduct & check if remaining players can steal!
     const attempted = Array.from(new Set([...(active.attemptedPlayerIds || []), playerId]));
-    const allPlayerIds = Object.keys(players);
-    const remaining = allPlayerIds.filter((id) => !attempted.includes(id));
+    const remainingIds = Object.keys(players).filter((id) => !attempted.includes(id));
 
-    if (active.isDailyDouble || remaining.length === 0) {
+    if (active.isDailyDouble || remainingIds.length === 0) {
       return {
         ...r,
         players,
-        buzzerState: 'locked',
+        buzzerState: 'revealed',
         activeBuzzerPlayerId: null,
-        activeClue: { ...active, attemptedPlayerIds: attempted, answerRevealed: true },
+        answerEndsAt: null,
+        activeClue: {
+          ...active,
+          attemptedPlayerIds: attempted,
+          answerRevealed: true,
+          lastAttempt: attempt,
+        },
         usedClueIds: { ...r.usedClueIds, [active.clueId]: true },
         lastSound: makeSoundCue('incorrect'),
       };
     }
 
+    // Open immediately for a STEAL by remaining players!
     return {
       ...r,
       players,
       buzzerState: 'open',
-      buzzerOpenedAt: getServerNow(),
+      clueReadingEndsAt: null,
+      buzzerOpenedAt: now,
+      answerEndsAt: null,
       buzzQueue: {},
       activeBuzzerPlayerId: null,
-      activeClue: { ...active, attemptedPlayerIds: attempted },
+      activeClue: {
+        ...active,
+        attemptedPlayerIds: attempted,
+        lastAttempt: attempt,
+      },
       lastSound: makeSoundCue('incorrect'),
+    };
+  });
+
+  return { correct: wasCorrect };
+}
+
+/**
+ * Fairness override: if auto-grading rejected a close synonym or alternate spelling,
+ * the Host can accept the last wrong attempt (refunds penalty + awards full value + board control).
+ */
+export async function overrideLastAttemptCorrect(roomCode: string): Promise<void> {
+  await mutateRoom(roomCode, (r) => {
+    const active = r.activeClue;
+    const last = active?.lastAttempt;
+    if (!active || !last || last.correct) return null;
+    const player = r.players[last.playerId];
+    if (!player) return null;
+
+    return {
+      ...r,
+      players: {
+        ...r.players,
+        [player.id]: {
+          ...player,
+          score: player.score + last.value * 2, // undo -value and grant +value
+        },
+      },
+      controllingPlayerId: player.id,
+      buzzerState: 'revealed',
+      activeBuzzerPlayerId: null,
+      answerEndsAt: null,
+      activeClue: {
+        ...active,
+        answerRevealed: true,
+        lastAttempt: { ...last, correct: true },
+      },
+      usedClueIds: { ...r.usedClueIds, [active.clueId]: true },
+      lastSound: makeSoundCue('correct'),
     };
   });
 }
 
-export async function revealAnswer(roomCode: string): Promise<void> {
+export async function skipAndRevealClue(roomCode: string): Promise<void> {
   await mutateRoom(roomCode, (r) => {
     if (!r.activeClue) return null;
     return {
       ...r,
-      buzzerState: 'locked',
+      buzzerState: 'revealed',
       activeBuzzerPlayerId: null,
+      answerEndsAt: null,
       activeClue: { ...r.activeClue, answerRevealed: true },
       usedClueIds: { ...r.usedClueIds, [r.activeClue.clueId]: true },
       lastSound: makeSoundCue('times_up'),
@@ -542,31 +720,26 @@ export async function revealAnswer(roomCode: string): Promise<void> {
 }
 
 export async function closeClueToBoard(roomCode: string, markUsed = true): Promise<void> {
-  await mutateRoom(roomCode, (r) => ({
-    ...r,
-    phase: 'board',
-    usedClueIds:
-      markUsed && r.activeClue ? { ...r.usedClueIds, [r.activeClue.clueId]: true } : r.usedClueIds,
-    activeClue: null,
-    buzzerState: 'locked',
-    activeBuzzerPlayerId: null,
-    buzzQueue: {},
-  }));
+  await mutateRoom(roomCode, (r) => {
+    const nextUsed =
+      markUsed && r.activeClue ? { ...r.usedClueIds, [r.activeClue.clueId]: true } : r.usedClueIds;
+
+    return {
+      ...r,
+      phase: 'board',
+      usedClueIds: nextUsed,
+      activeClue: null,
+      buzzerState: 'locked',
+      clueReadingEndsAt: null,
+      answerEndsAt: null,
+      activeBuzzerPlayerId: null,
+      buzzQueue: {},
+    };
+  });
 }
 
 export async function toggleTvQr(roomCode: string): Promise<void> {
   await mutateRoom(roomCode, (r) => ({ ...r, showQrOnTv: !r.showQrOnTv }));
-}
-
-export async function triggerSound(roomCode: string, type: SoundCue['type']): Promise<void> {
-  const sound = makeSoundCue(type);
-  const code = roomCode.toUpperCase();
-  const db = getFirebaseFirestore();
-  if (db) {
-    await updateDoc(doc(db, 'rooms', code), { lastSound: sound });
-    return;
-  }
-  updateLocalRoom(code, (r) => ({ ...r, lastSound: sound }));
 }
 
 export async function startFinalJeopardy(roomCode: string): Promise<void> {
@@ -582,7 +755,7 @@ export async function startFinalJeopardy(roomCode: string): Promise<void> {
     });
     return {
       ...r,
-      phase: 'final_category',
+      phase: 'final_wager',
       activeClue: null,
       buzzerState: 'locked',
       activeBuzzerPlayerId: null,
@@ -599,23 +772,54 @@ export async function advanceFinalPhase(
   roomCode: string,
   phase: 'final_wager' | 'final_clue' | 'final_review' | 'finished'
 ): Promise<void> {
-  const patch: Partial<RoomState> = { phase };
-  if (phase === 'final_clue') {
-    patch.finalTimerEndsAt = getServerNow() + 30000;
-    patch.lastSound = makeSoundCue('final_start');
-  } else if (phase === 'final_review') {
-    patch.finalTimerEndsAt = null;
-  } else if (phase === 'finished') {
-    patch.lastSound = makeSoundCue('board_start');
-  }
+  await mutateRoom(roomCode, (r) => {
+    if (phase === 'final_clue') {
+      return {
+        ...r,
+        phase,
+        finalTimerEndsAt: getServerNow() + 30000,
+        lastSound: makeSoundCue('final_start'),
+      };
+    }
 
-  const code = roomCode.toUpperCase();
-  const db = getFirebaseFirestore();
-  if (db) {
-    await updateDoc(doc(db, 'rooms', code), stripUndefined(patch));
-    return;
-  }
-  updateLocalRoom(code, (r) => ({ ...r, ...patch }));
+    if (phase === 'final_review') {
+      // Auto-grade every submitted Final Jeopardy answer!
+      const gradedPlayers: Record<string, Player> = {};
+      Object.values(r.players).forEach((p) => {
+        if (p.finalJudged) {
+          gradedPlayers[p.id] = p;
+          return;
+        }
+        const wager = p.finalWager || 0;
+        const correct = Boolean(
+          p.finalAnswer && isAnswerCorrect(p.finalAnswer, r.board.finalJeopardy.answer)
+        );
+        gradedPlayers[p.id] = {
+          ...p,
+          score: p.score + (correct ? wager : -wager),
+          finalJudged: correct ? 'correct' : 'incorrect',
+        };
+      });
+
+      return {
+        ...r,
+        phase,
+        players: gradedPlayers,
+        finalTimerEndsAt: null,
+        lastSound: makeSoundCue('times_up'),
+      };
+    }
+
+    if (phase === 'finished') {
+      return {
+        ...r,
+        phase,
+        lastSound: makeSoundCue('board_start'),
+      };
+    }
+
+    return { ...r, phase };
+  });
 }
 
 export async function submitFinalWager(
@@ -627,10 +831,23 @@ export async function submitFinalWager(
   await mutateRoom(roomCode, (r) => {
     const p = r.players[playerId];
     if (!p) return null;
-    return {
-      ...r,
-      players: { ...r.players, [playerId]: { ...p, finalWager: clean } },
-    };
+    const nextPlayers = { ...r.players, [playerId]: { ...p, finalWager: clean } };
+
+    // If every player has locked in their wager, auto-reveal the Final Clue!
+    const allLocked = Object.values(nextPlayers).every(
+      (pl) => pl.finalWager !== null && pl.finalWager !== undefined
+    );
+    if (allLocked && r.phase === 'final_wager') {
+      return {
+        ...r,
+        players: nextPlayers,
+        phase: 'final_clue',
+        finalTimerEndsAt: getServerNow() + 30000,
+        lastSound: makeSoundCue('final_start'),
+      };
+    }
+
+    return { ...r, players: nextPlayers };
   });
 }
 
@@ -649,47 +866,26 @@ export async function submitFinalAnswer(
   });
 }
 
-export async function revealFinalPlayer(
+export async function toggleFinalPlayerJudgment(
   roomCode: string,
-  playerId: string,
-  stage: 'wager' | 'answer' | 'graded'
-): Promise<void> {
-  const code = roomCode.toUpperCase();
-  const db = getFirebaseFirestore();
-  if (db) {
-    await updateDoc(doc(db, 'rooms', code), {
-      finalRevealPlayerId: playerId,
-      finalRevealStage: stage,
-    });
-    return;
-  }
-  updateLocalRoom(code, (r) => ({
-    ...r,
-    finalRevealPlayerId: playerId,
-    finalRevealStage: stage,
-  }));
-}
-
-export async function judgeFinalPlayer(
-  roomCode: string,
-  playerId: string,
-  correct: boolean
+  playerId: string
 ): Promise<void> {
   await mutateRoom(roomCode, (r) => {
     const p = r.players[playerId];
-    if (!p || p.finalJudged) return null;
+    if (!p || !p.finalJudged) return null;
     const wager = p.finalWager || 0;
-    const updated: Player = {
-      ...p,
-      score: p.score + (correct ? wager : -wager),
-      finalJudged: correct ? 'correct' : 'incorrect',
-    };
+    const nowCorrect = p.finalJudged !== 'correct';
+    const scoreDelta = nowCorrect ? wager * 2 : -wager * 2;
     return {
       ...r,
-      players: { ...r.players, [playerId]: updated },
-      finalRevealPlayerId: playerId,
-      finalRevealStage: 'graded',
-      lastSound: makeSoundCue(correct ? 'correct' : 'incorrect'),
+      players: {
+        ...r.players,
+        [playerId]: {
+          ...p,
+          score: p.score + scoreDelta,
+          finalJudged: nowCorrect ? 'correct' : 'incorrect',
+        },
+      },
     };
   });
 }

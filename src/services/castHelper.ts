@@ -1,13 +1,18 @@
-// Helpers for TV Casting (Web Presentation API, Pop-out TV Window, Fullscreen, Screen Wake Lock)
+// Helpers for TV Casting (Web Presentation API network scan, Pop-out TV Window, Fullscreen, Screen Wake Lock, Haptics)
+
+interface PresentationConnection {
+  state: string;
+  terminate: () => void;
+}
 
 interface PresentationRequestCtor {
   new (urls: string[]): {
-    start: () => Promise<{
-      state: string;
-      terminate: () => void;
-    }>;
+    start: () => Promise<PresentationConnection>;
+    getAvailability?: () => Promise<{ value: boolean }>;
   };
 }
+
+let activePresentation: PresentationConnection | null = null;
 
 export function getAppBaseUrl(): string {
   const { origin, pathname } = window.location;
@@ -23,45 +28,64 @@ export function supportsPresentationApi(): boolean {
   return typeof window !== 'undefined' && 'PresentationRequest' in window;
 }
 
-export async function castTvDisplay(roomCode: string): Promise<{
-  method: 'presentation' | 'popup';
+/**
+ * Triggers the browser's native local-network Cast device scanner (Chromecast, Google TV,
+ * Android TV, and Cast-compatible Smart TVs on the Wi-Fi network) via the Web Presentation API.
+ */
+export async function scanNetworkAndCast(roomCode: string): Promise<{
+  connected: boolean;
   message: string;
 }> {
-  const tvUrl = buildRouteUrl(`/tv/${roomCode}`);
-
-  // Try native Web Presentation API (Chromecast / external display casting in Chrome/Edge)
-  if (supportsPresentationApi()) {
-    try {
-      const PresentationRequest = (window as unknown as { PresentationRequest: PresentationRequestCtor })
-        .PresentationRequest;
-      const request = new PresentationRequest([tvUrl]);
-      await request.start();
-      return {
-        method: 'presentation',
-        message: 'Casting TV Board to your external display!',
-      };
-    } catch (err) {
-      // User canceled or no Cast device discovered — gracefully fall back to a dedicated TV window
-      const errName = err instanceof Error ? err.name : '';
-      if (errName === 'AbortError') {
-        throw new Error('Cast dialog closed.');
-      }
-    }
+  if (!supportsPresentationApi()) {
+    throw new Error(
+      'Your current browser does not support direct network Cast scanning (supported in Chrome on Android/Desktop and Edge). Use AirPlay/Screen Mirror or open the TV code on your Smart TV browser below.'
+    );
   }
 
-  // Fallback: Open a dedicated clean TV window suitable for HDMI / AirPlay / Chromecast Tab Cast
+  const tvUrl = buildRouteUrl(`/tv/${roomCode}`);
+  const PresentationRequest = (window as unknown as { PresentationRequest: PresentationRequestCtor })
+    .PresentationRequest;
+  const request = new PresentationRequest([tvUrl]);
+
+  try {
+    activePresentation = await request.start();
+    return {
+      connected: true,
+      message: 'Casting TV Board to your selected Smart TV!',
+    };
+  } catch (err) {
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'AbortError' || errName === 'NotAllowedError') {
+      throw new Error('TV selection canceled.');
+    }
+    if (errName === 'NotFoundError') {
+      throw new Error(
+        'No Cast-compatible Smart TVs found on your Wi-Fi network. Make sure your phone and TV are on the same Wi-Fi, or open the TV code directly on your TV browser.'
+      );
+    }
+    throw new Error('Could not start network Cast scan. Try opening the TV link on your Smart TV or mirroring your screen.');
+  }
+}
+
+export function stopNetworkCast(): void {
+  try {
+    activePresentation?.terminate();
+  } catch {
+    // ignore
+  }
+  activePresentation = null;
+}
+
+export function openTvWindow(roomCode: string): void {
+  const tvUrl = buildRouteUrl(`/tv/${roomCode}`);
   const win = window.open(
     tvUrl,
     `jeopardy-tv-${roomCode}`,
     'width=1280,height=720,menubar=no,toolbar=no,location=no,status=no'
   );
   if (!win) {
-    throw new Error('Pop-up blocked — copy the TV Board link or allow pop-ups to open the TV window.');
+    throw new Error('Pop-up blocked — allow pop-ups or copy the TV Board link below.');
   }
-  return {
-    method: 'popup',
-    message: 'Opened TV Board window — drag to your TV display or use Chrome Cast Tab / AirPlay!',
-  };
 }
 
 export async function toggleFullscreen(element?: HTMLElement | null): Promise<boolean> {
@@ -85,7 +109,7 @@ export async function requestScreenWakeLock(): Promise<(() => void) | null> {
     try {
       sentinel = await navigator.wakeLock.request('screen');
     } catch {
-      // ignore if battery saver or browser disallows
+      // ignore
     }
   };
 
@@ -109,7 +133,7 @@ export function triggerHaptic(pattern: number | number[] = 35): void {
     try {
       navigator.vibrate(pattern);
     } catch {
-      // ignore unsupported devices
+      // ignore
     }
   }
 }
