@@ -7,12 +7,14 @@ import {
   Copy,
   ExternalLink,
   MonitorOff,
+  RotateCcw,
   Tv,
   Wifi,
   X,
 } from 'lucide-react';
 import {
   buildRouteUrl,
+  DEFAULT_CAST_APP_ID,
   getCastReceiverUrl,
   getSavedCastAppId,
   openTvWindow,
@@ -30,7 +32,7 @@ interface CastModalProps {
 
 export function CastModal({ roomCode, tvConnected, onClose }: CastModalProps) {
   const [castAppId, setCastAppId] = useState(() => getSavedCastAppId());
-  const [showCastSetup, setShowCastSetup] = useState(() => !getSavedCastAppId());
+  const [showCastSetup, setShowCastSetup] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -55,7 +57,7 @@ export function CastModal({ roomCode, tvConnected, onClose }: CastModalProps) {
     setStatusMsg('');
     if (!hasAppId) {
       setShowCastSetup(true);
-      setErrorMsg('Enter your Google Cast Receiver App ID below to enable 1-tap Chromecast / Google TV scanning.');
+      setErrorMsg('Enter a Google Cast Receiver App ID below.');
       return;
     }
     saveCastAppId(castAppId);
@@ -89,11 +91,11 @@ export function CastModal({ roomCode, tvConnected, onClose }: CastModalProps) {
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 470 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
             <Cast size={21} color="var(--gold)" />
-            <h2>Put Board on TV</h2>
+            <h2>Cast Board to TV</h2>
           </div>
           <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close">
             <X size={18} />
@@ -128,106 +130,99 @@ export function CastModal({ roomCode, tvConnected, onClose }: CastModalProps) {
           )}
         </div>
 
-        {/* Instant Free Ways to Connect a TV Right Now */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: '1.1rem' }}>
-          <div
+        {/* Primary 1-Tap Google Cast Action */}
+        <button
+          type="button"
+          id="cast-scan-network-btn"
+          className="btn btn-gold btn-lg"
+          style={{ width: '100%' }}
+          disabled={scanning}
+          onClick={handleGoogleCast}
+        >
+          <Wifi size={18} />
+          {scanning ? 'Scanning Wi-Fi for Smart TVs...' : 'Scan Wi-Fi & Cast to Google TV'}
+        </button>
+
+        <p style={{ margin: '0.55rem 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.45, textAlign: 'center' }}>
+          Select your Chromecast, Google TV, or Cast-enabled Smart TV to show the full Jeopardy
+          board &amp; QR code on screen.
+        </p>
+
+        {errorMsg && (
+          <p style={{ margin: '0.75rem 0 0', fontSize: '0.82rem', color: 'var(--crimson)', lineHeight: 1.45 }}>
+            {errorMsg}
+          </p>
+        )}
+
+        {statusMsg && (
+          <p
             style={{
-              padding: '0.85rem 0.95rem',
-              borderRadius: 'var(--radius-sm)',
-              background: 'hsl(224, 48%, 12%)',
-              border: '1px solid var(--border-subtle)',
+              margin: '0.75rem 0 0',
+              fontSize: '0.82rem',
+              color: 'var(--emerald-bright)',
               display: 'flex',
-              flexDirection: 'column',
-              gap: '0.55rem',
+              alignItems: 'center',
+              gap: '0.35rem',
             }}
           >
-            <div style={{ fontSize: '0.78rem', fontWeight: 800, letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--gold)' }}>
-              Instant TV Connect (No Setup Required)
-            </div>
-            <p style={{ margin: 0, fontSize: '0.84rem', lineHeight: 1.5, color: 'var(--text-secondary)' }}>
-              On your Smart TV browser (or Chrome on a laptop using <strong>⋮ &rarr; Cast Tab</strong>),
-              open this site, tap <strong>TV Board</strong>, and enter room code{' '}
-              <strong style={{ color: '#fff', letterSpacing: '0.12em' }}>{roomCode}</strong>.
-            </p>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-              <button type="button" className="btn btn-gold btn-sm" onClick={handleOpenWindow}>
-                <ExternalLink size={14} /> Open TV Board
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => copyText(tvUrl, 'tv')}>
-                <Copy size={14} /> {copiedKey === 'tv' ? 'Copied!' : 'Copy TV Link'}
-              </button>
-            </div>
-          </div>
-        </div>
+            <CheckCircle2 size={15} /> {statusMsg}
+          </p>
+        )}
 
-        {/* Native Google Cast Wi-Fi Scanner Section */}
+        {/* Fallback Options */}
         <div
           style={{
-            paddingTop: '0.9rem',
+            marginTop: '1.1rem',
+            paddingTop: '0.95rem',
             borderTop: '1px solid var(--border-subtle)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '0.7rem',
+            gap: '0.6rem',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-            <span style={{ fontSize: '0.78rem', fontWeight: 800, letterSpacing: '0.07em', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
-              1-Tap Google Cast (Chromecast / Google TV)
+          <div style={{ fontSize: '0.74rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-muted)' }}>
+            Or Open Directly on Any TV / Display
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+            <button type="button" className="btn btn-sm" onClick={handleOpenWindow}>
+              <ExternalLink size={14} /> Open TV Window
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => copyText(tvUrl, 'tv')}>
+              <Copy size={14} /> {copiedKey === 'tv' ? 'Copied!' : 'Copy TV Link'}
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '0.2rem' }}>
+            <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+              Cast App ID: <strong style={{ color: 'var(--text-secondary)' }}>{castAppId}</strong>
             </span>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
+              style={{ padding: '0.2rem 0.45rem', fontSize: '0.74rem' }}
               onClick={() => setShowCastSetup((v) => !v)}
             >
-              {showCastSetup ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              {hasAppId ? 'Edit App ID' : 'Setup'}
+              {showCastSetup ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              Cast Settings
             </button>
           </div>
-
-          {hasAppId && (
-            <button
-              type="button"
-              id="cast-scan-network-btn"
-              className="btn btn-gold"
-              style={{ width: '100%' }}
-              disabled={scanning}
-              onClick={handleGoogleCast}
-            >
-              <Wifi size={17} />
-              {scanning ? 'Opening Google Cast Picker...' : 'Scan Wi-Fi & Cast to Google TV'}
-            </button>
-          )}
 
           {showCastSetup && (
             <div
               style={{
-                padding: '0.8rem 0.9rem',
+                padding: '0.75rem 0.85rem',
                 borderRadius: 'var(--radius-sm)',
                 background: 'hsl(224, 52%, 9%)',
                 border: '1px solid var(--border-subtle)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '0.65rem',
-                fontSize: '0.8rem',
+                gap: '0.55rem',
+                fontSize: '0.78rem',
                 color: 'var(--text-secondary)',
-                lineHeight: 1.5,
               }}
             >
-              <p style={{ margin: 0 }}>
-                Google Cast requires a <strong>Custom Web Receiver App ID</strong> from the{' '}
-                <a
-                  href="https://cast.google.com/publish"
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ color: 'var(--gold)' }}
-                >
-                  Google Cast Developer Console
-                </a>{' '}
-                to render an interactive webpage (instead of video) on a Chromecast / Google TV.
-                Point your Custom Receiver to:
-              </p>
-
+              <div>Receiver URL:</div>
               <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                 <code
                   style={{
@@ -235,31 +230,25 @@ export function CastModal({ roomCode, tvConnected, onClose }: CastModalProps) {
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
-                    padding: '0.35rem 0.5rem',
+                    padding: '0.3rem 0.5rem',
                     borderRadius: 6,
                     background: 'hsl(225, 58%, 7%)',
-                    fontSize: '0.74rem',
+                    fontSize: '0.72rem',
                     color: 'var(--text-primary)',
                   }}
                 >
                   {receiverUrl}
                 </code>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => copyText(receiverUrl, 'receiver')}
-                >
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText(receiverUrl, 'receiver')}>
                   {copiedKey === 'receiver' ? 'Copied' : 'Copy'}
                 </button>
               </div>
-
-              <div style={{ display: 'flex', gap: '0.45rem' }}>
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
                 <input
                   id="cast-app-id-input"
                   type="text"
                   className="input"
-                  style={{ padding: '0.5rem 0.7rem', fontSize: '0.86rem', textTransform: 'uppercase' }}
-                  placeholder="Paste 8-char Cast App ID (e.g. A1B2C3D4)"
+                  style={{ padding: '0.45rem 0.65rem', fontSize: '0.84rem', textTransform: 'uppercase' }}
                   value={castAppId}
                   onChange={(e) => {
                     const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -270,35 +259,17 @@ export function CastModal({ roomCode, tvConnected, onClose }: CastModalProps) {
                 />
                 <button
                   type="button"
-                  className="btn btn-gold btn-sm"
-                  disabled={!hasAppId || scanning}
-                  onClick={handleGoogleCast}
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setCastAppId(DEFAULT_CAST_APP_ID);
+                    saveCastAppId(DEFAULT_CAST_APP_ID);
+                  }}
+                  title="Reset to default BF9340C9"
                 >
-                  Cast
+                  <RotateCcw size={13} />
                 </button>
               </div>
             </div>
-          )}
-
-          {errorMsg && (
-            <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--crimson)', lineHeight: 1.45 }}>
-              {errorMsg}
-            </p>
-          )}
-
-          {statusMsg && (
-            <p
-              style={{
-                margin: 0,
-                fontSize: '0.82rem',
-                color: 'var(--emerald-bright)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-              }}
-            >
-              <CheckCircle2 size={15} /> {statusMsg}
-            </p>
           )}
         </div>
       </div>

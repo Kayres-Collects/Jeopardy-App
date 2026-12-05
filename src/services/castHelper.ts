@@ -2,9 +2,9 @@
 // TV Window opening, Fullscreen, Screen Wake Lock, and Haptics.
 
 export const CAST_NAMESPACE = 'urn:x-cast:com.jeopardylive.board';
-const CAST_APP_ID_STORAGE_KEY = 'jeopardy_google_cast_app_id_v1';
+export const DEFAULT_CAST_APP_ID = 'BF9340C9';
+const CAST_APP_ID_STORAGE_KEY = 'jeopardy_google_cast_app_id_v2';
 
-// Optional default Google Cast Receiver App ID (can also be set via VITE_GOOGLE_CAST_APP_ID or in-app Cast Modal)
 const ENV_CAST_APP_ID = (import.meta.env.VITE_GOOGLE_CAST_APP_ID as string | undefined)?.trim() || '';
 
 interface CastSessionLike {
@@ -37,12 +37,65 @@ declare global {
   }
 }
 
-let castSdkPromise: Promise<boolean> | null = null;
+let castSdkReady = false;
 let configuredAppId: string | null = null;
+const sdkReadyWaiters: Array<(ready: boolean) => void> = [];
+
+export function getSavedCastAppId(): string {
+  try {
+    const saved = localStorage.getItem(CAST_APP_ID_STORAGE_KEY)?.trim();
+    if (saved) return saved;
+  } catch {
+    // ignore
+  }
+  return ENV_CAST_APP_ID || DEFAULT_CAST_APP_ID;
+}
+
+export function saveCastAppId(appId: string): void {
+  const clean = appId.trim().toUpperCase();
+  if (clean) {
+    localStorage.setItem(CAST_APP_ID_STORAGE_KEY, clean);
+  } else {
+    localStorage.removeItem(CAST_APP_ID_STORAGE_KEY);
+  }
+  configuredAppId = null;
+  if (castSdkReady) {
+    applyCastOptions(getSavedCastAppId());
+  }
+}
+
+function applyCastOptions(appId: string): void {
+  const ctx = window.cast?.framework?.CastContext?.getInstance();
+  if (!ctx || !appId) return;
+  if (configuredAppId === appId) return;
+  ctx.setOptions({
+    receiverApplicationId: appId,
+    autoJoinPolicy: window.chrome?.cast?.AutoJoinPolicy?.ORIGIN_SCOPED || 'origin_scoped',
+  });
+  configuredAppId = appId;
+}
+
+// Register Google Cast SDK callback immediately on module load so TV discovery starts in background!
+if (typeof window !== 'undefined') {
+  const finishReady = (available: boolean) => {
+    castSdkReady = Boolean(available && window.cast?.framework?.CastContext);
+    if (castSdkReady) {
+      applyCastOptions(getSavedCastAppId());
+    }
+    while (sdkReadyWaiters.length > 0) {
+      sdkReadyWaiters.shift()?.(castSdkReady);
+    }
+  };
+
+  if (window.cast?.framework?.CastContext) {
+    finishReady(true);
+  } else {
+    window.__onGCastApiAvailable = finishReady;
+  }
+}
 
 export function getAppBaseUrl(): string {
   const { origin, pathname } = window.location;
-  // Normalize trailing slash cleanly
   return pathname.endsWith('/') ? `${origin}${pathname}` : `${origin}${pathname}/`;
 }
 
@@ -56,60 +109,37 @@ export function buildRouteUrl(hashPath: string): string {
   return `${origin}${pathname}${clean}`;
 }
 
-export function getSavedCastAppId(): string {
-  try {
-    const saved = localStorage.getItem(CAST_APP_ID_STORAGE_KEY)?.trim();
-    if (saved) return saved;
-  } catch {
-    // ignore
-  }
-  return ENV_CAST_APP_ID;
-}
-
-export function saveCastAppId(appId: string): void {
-  const clean = appId.trim().toUpperCase();
-  if (clean) {
-    localStorage.setItem(CAST_APP_ID_STORAGE_KEY, clean);
-  } else {
-    localStorage.removeItem(CAST_APP_ID_STORAGE_KEY);
-  }
-  configuredAppId = null;
-}
-
-export function loadGoogleCastSdk(): Promise<boolean> {
+export function waitForGoogleCastSdk(): Promise<boolean> {
   if (typeof window === 'undefined') return Promise.resolve(false);
-  if (window.cast?.framework?.CastContext) return Promise.resolve(true);
-  if (castSdkPromise) return castSdkPromise;
+  if (window.cast?.framework?.CastContext) {
+    castSdkReady = true;
+    applyCastOptions(getSavedCastAppId());
+    return Promise.resolve(true);
+  }
 
-  castSdkPromise = new Promise<boolean>((resolve) => {
-    const timeout = window.setTimeout(() => resolve(false), 6000);
+  return new Promise<boolean>((resolve) => {
+    const timer = window.setTimeout(() => resolve(false), 5000);
+    sdkReadyWaiters.push((ready) => {
+      window.clearTimeout(timer);
+      resolve(ready);
+    });
 
-    window.__onGCastApiAvailable = (isAvailable: boolean) => {
-      window.clearTimeout(timeout);
-      resolve(Boolean(isAvailable && window.cast?.framework?.CastContext));
-    };
-
-    const existing = document.querySelector('script[data-google-cast-sdk="1"]');
-    if (!existing) {
+    if (!document.querySelector('script[src*="cast_sender.js"]')) {
       const script = document.createElement('script');
       script.src = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
       script.async = true;
-      script.setAttribute('data-google-cast-sdk', '1');
       script.onerror = () => {
-        window.clearTimeout(timeout);
+        window.clearTimeout(timer);
         resolve(false);
       };
       document.head.appendChild(script);
     }
   });
-
-  return castSdkPromise;
 }
 
 /**
- * Triggers the REAL native Google Cast Wi-Fi device scanner via the Google Cast Web Sender SDK.
- * Requires a Custom Web Receiver App ID registered in Google Cast Developer Console
- * pointing to this app's cast-receiver.html.
+ * Triggers the native Google Cast Wi-Fi device scanner via the Google Cast Web Sender SDK
+ * and sends the room code to the Custom Web Receiver (D7FA9BC2).
  */
 export async function startGoogleCastSession(
   roomCode: string,
@@ -117,24 +147,18 @@ export async function startGoogleCastSession(
 ): Promise<{ deviceName: string; message: string }> {
   const appId = (appIdOverride ?? getSavedCastAppId()).trim().toUpperCase();
   if (!appId) {
-    throw new Error('NO_CAST_APP_ID');
+    throw new Error('Enter a Google Cast Receiver App ID first.');
   }
 
-  const ready = await loadGoogleCastSdk();
+  const ready = window.cast?.framework?.CastContext ? true : await waitForGoogleCastSdk();
   if (!ready || !window.cast?.framework?.CastContext) {
     throw new Error(
       'Google Cast SDK is only available in Google Chrome (Android or Desktop). On iPhone/Safari, use AirPlay or open the TV code on your Smart TV browser.'
     );
   }
 
+  applyCastOptions(appId);
   const ctx = window.cast.framework.CastContext.getInstance();
-  if (configuredAppId !== appId) {
-    ctx.setOptions({
-      receiverApplicationId: appId,
-      autoJoinPolicy: window.chrome?.cast?.AutoJoinPolicy?.ORIGIN_SCOPED || 'origin_scoped',
-    });
-    configuredAppId = appId;
-  }
 
   try {
     await ctx.requestSession();
@@ -145,10 +169,12 @@ export async function startGoogleCastSession(
     }
     if (code === 'receiver_unavailable') {
       throw new Error(
-        'No Google Cast devices responded for this App ID. Make sure your phone and TV are on the same Wi-Fi, and if your Cast App is still unpublished, add your TV serial number under Cast Console → Cast Receiver Devices.'
+        'No Google Cast devices responded yet for App ID ' +
+          appId +
+          '. Make sure your phone and TV are on the same Wi-Fi, and if your Cast app is still unpublished in Google Cast Console, add your TV serial number under Cast Receiver Devices and reboot the TV.'
       );
     }
-    throw new Error(`Google Cast error${code ? ` (${code})` : ''}. Check your Cast Receiver App ID and Wi-Fi connection.`);
+    throw new Error(`Google Cast error${code ? ` (${code})` : ''}. Check your Wi-Fi connection and Cast Console status.`);
   }
 
   const session = ctx.getCurrentSession();
@@ -156,10 +182,20 @@ export async function startGoogleCastSession(
     throw new Error('Cast session did not start.');
   }
 
-  await session.sendMessage(CAST_NAMESPACE, {
+  const payload = {
     type: 'LOAD_ROOM',
     roomCode: roomCode.toUpperCase(),
-  });
+  };
+
+  await session.sendMessage(CAST_NAMESPACE, payload);
+  // Send a gentle backup ping 1.2s later in case the Smart TV receiver finished initializing right after connect
+  window.setTimeout(() => {
+    try {
+      ctx.getCurrentSession()?.sendMessage(CAST_NAMESPACE, payload).catch(() => {});
+    } catch {
+      // ignore
+    }
+  }, 1200);
 
   const deviceName = session.getCastDevice?.()?.friendlyName || 'Smart TV';
   return {

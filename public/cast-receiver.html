@@ -65,12 +65,15 @@
         const statusText = document.getElementById('status-text');
         const frame = document.getElementById('board-frame');
 
+        let loadedRoomCode = '';
+
         function loadRoom(roomCode) {
           const clean = String(roomCode || '')
             .trim()
             .toUpperCase()
             .replace(/[^A-Z0-9]/g, '');
-          if (!clean) return;
+          if (!clean || clean === loadedRoomCode) return;
+          loadedRoomCode = clean;
           frame.src = './#/tv/' + encodeURIComponent(clean);
           frame.style.display = 'block';
           splash.style.display = 'none';
