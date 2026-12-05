@@ -781,7 +781,7 @@ button {
 .tv-main {
   flex: 1;
   min-height: 0;
-  padding: clamp(0.75rem, 1.4vw, 1.35rem) clamp(1rem, 2vw, 2rem);
+  padding: clamp(0.85rem, 2.6vh, 1.75rem) clamp(1.25rem, 3.8vw, 3rem);
   display: flex;
   align-items: stretch;
   justify-content: center;
@@ -790,40 +790,64 @@ button {
 .tv-lobby {
   width: 100%;
   max-width: 1120px;
+  height: 100%;
   margin: auto;
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) auto;
-  gap: clamp(2rem, 4vw, 4rem);
+  gap: clamp(1.5rem, 4vw, 3.5rem);
   align-items: center;
+}
+
+.tv-lobby-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .tv-lobby-code {
   font-family: var(--font-display);
-  font-size: clamp(4.2rem, 9vw, 7.6rem);
+  font-size: clamp(3rem, min(11vh, 7.5vw), 6.8rem);
   font-weight: 800;
-  letter-spacing: 0.18em;
-  line-height: 0.95;
+  letter-spacing: 0.16em;
+  line-height: 0.96;
   color: var(--gold);
-  margin: 0.3rem 0 1rem;
+  margin: 0.25rem 0 0.75rem;
   text-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+}
+
+.tv-lobby-sub {
+  font-size: clamp(0.92rem, 1.8vh, 1.2rem);
+  color: var(--text-secondary);
+  margin: 0;
+  max-width: 42ch;
 }
 
 .tv-lobby-players {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.7rem;
-  margin-top: 1.4rem;
+  gap: 0.55rem;
+  margin-top: clamp(0.75rem, 2vh, 1.35rem);
+  max-height: 24vh;
+  overflow: hidden;
+}
+
+.tv-lobby-qr {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .tv-lobby-chip {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.55rem 1rem;
+  gap: 0.5rem;
+  padding: 0.45rem 0.85rem;
   border-radius: 10px;
   background: var(--surface-2);
   border: 1px solid var(--border-medium);
-  font-size: 1.05rem;
+  font-size: clamp(0.88rem, 1.8vh, 1.05rem);
   font-weight: 700;
   animation: popIn 0.24s ease-out;
 }
@@ -1577,6 +1601,17 @@ button {
   max-width: 100%;
 }
 
+.qr-card-fluid {
+  padding: clamp(0.65rem, 1.8vh, 1.15rem);
+  max-height: 68dvh;
+}
+
+.qr-img-fluid {
+  width: clamp(160px, min(46dvh, 28vw), 290px);
+  height: clamp(160px, min(46dvh, 28vw), 290px);
+  object-fit: contain;
+}
+
 /* =========================================
    Responsive Breakpoints
    ========================================= */
@@ -1584,8 +1619,7 @@ button {
 @media (max-width: 960px) {
   .hero-section,
   .host-layout,
-  .studio-layout,
-  .tv-lobby {
+  .studio-layout {
     grid-template-columns: 1fr;
   }
 
@@ -1595,6 +1629,11 @@ button {
 }
 
 @media (max-width: 640px) {
+  .tv-lobby {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    text-align: center;
+  }
   .hide-xs {
     display: none;
   }

@@ -198,17 +198,16 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
       </header>
 
       <main className="tv-main">
-        {/* LOBBY PHASE: BIG QR CODE & LIVE JOINING PLAYERS */}
+        {/* LOBBY PHASE: TV-SAFE SIDE-BY-SIDE ROOM CODE & SCANNABLE QR CODE */}
         {room.phase === 'lobby' && (
           <div className="tv-lobby">
-            <div>
-              <p className="hero-kicker" style={{ marginBottom: '0.4rem' }}>
-                Scan QR Code with Your Phone to Join
+            <div className="tv-lobby-info">
+              <p className="hero-kicker" style={{ marginBottom: '0.25rem' }}>
+                Scan QR Code or Enter Code on Your Phone
               </p>
               <div className="tv-lobby-code">{room.roomCode}</div>
-              <p style={{ fontSize: '1.15rem', color: 'var(--text-secondary)', margin: 0, maxWidth: '42ch' }}>
-                {room.board.title} &mdash; Host is already in! Everyone else scan the QR code or
-                enter room code <strong>{room.roomCode}</strong>.
+              <p className="tv-lobby-sub">
+                {room.board.title} &mdash; Host is in! Players join below:
               </p>
 
               <div className="tv-lobby-players">
@@ -221,8 +220,8 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.8rem' }}>
-              <QRCodeCard url={joinUrl} size={250} caption="Scan to Join Game" />
+            <div className="tv-lobby-qr">
+              <QRCodeCard url={joinUrl} size={260} caption="Scan to Join Game" fluid />
             </div>
           </div>
         )}
@@ -534,7 +533,7 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
                 JOIN ROOM {room.roomCode}
               </span>
             </div>
-            <QRCodeCard url={joinUrl} size={240} caption="Scan with Phone to Join Game" />
+            <QRCodeCard url={joinUrl} size={240} caption="Scan with Phone to Join Game" fluid />
           </div>
         </div>
       )}

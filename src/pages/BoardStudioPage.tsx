@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  FileText,
   Globe,
   Lock,
   LogIn,
@@ -15,6 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { PdfImportModal } from '../components/PdfImportModal';
 import { createBlankBoard } from '../data/sampleBoards';
 import {
   deleteCustomBoard,
@@ -61,6 +63,7 @@ export function BoardStudioPage({
   const [draft, setDraft] = useState<JeopardyBoard>(() => createBlankBoard());
   const [editingCell, setEditingCell] = useState<{ catIdx: number; clueIdx: number } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [showPdfModal, setShowPdfModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -359,8 +362,17 @@ export function BoardStudioPage({
             style={{ display: 'none' }}
             onChange={handleImportFile}
           />
+          <button
+            type="button"
+            id="studio-import-pdf-btn"
+            className="btn btn-sm"
+            onClick={() => setShowPdfModal(true)}
+            title="Import a JeopardyLabs printable PDF"
+          >
+            <FileText size={14} /> Import PDF
+          </button>
           <button type="button" className="btn btn-sm" onClick={() => fileInputRef.current?.click()}>
-            <Upload size={14} /> Import JSON
+            <Upload size={14} /> JSON
           </button>
           <button type="button" className="btn btn-sm" onClick={() => exportBoardJson(draft)}>
             <Download size={14} /> Export JSON
@@ -906,6 +918,16 @@ export function BoardStudioPage({
             </div>
           </div>
         </div>
+      )}
+      {showPdfModal && (
+        <PdfImportModal
+          user={user}
+          onImportBoard={(imported) => {
+            setDraft(structuredClone(imported));
+            flashStatus(`Imported "${imported.title}"! Review & click Save to Cloud.`);
+          }}
+          onClose={() => setShowPdfModal(false)}
+        />
       )}
     </div>
   );
