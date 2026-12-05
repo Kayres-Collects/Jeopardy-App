@@ -31,6 +31,9 @@ import {
 } from '../services/castHelper';
 import { getServerNow } from '../services/firebaseConfig';
 import {
+  ANSWER_TIMEOUT_MS,
+  DD_ANSWER_TIMEOUT_MS,
+  READING_BEAT_MS,
   adjustPlayerScore,
   advanceFinalPhase,
   buzzIn,
@@ -39,6 +42,7 @@ import {
   hasFinalJeopardy,
   joinRoom,
   leaveRoom,
+  openBuzzers,
   overrideClueWinner,
   removePlayer,
   selectClue,
@@ -108,6 +112,12 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
   const [clockNow, setClockNow] = useState(() => getServerNow());
   const lockoutTimerRef = useRef<number | null>(null);
   const autoTimeoutFiredRef = useRef<string | null>(null);
+  const localBuzzerOpenedAtRef = useRef<number>(0);
+  const lastOpenKeyRef = useRef<string | null>(null);
+  const lastAnswerKeyRef = useRef<string | null>(null);
+  const wasFinalClueRef = useRef(false);
+  const [localAnswerDeadline, setLocalAnswerDeadline] = useState<number | null>(null);
+  const [localFinalDeadline, setLocalFinalDeadline] = useState<number | null>(null);
   const [wasEverInRoom, setWasEverInRoom] = useState(false);
 
   // Daily Double & Final Jeopardy Inputs
@@ -117,9 +127,44 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
 
   useEffect(() => {
     const unsub = subscribeRoom(code, (next) => {
+      const now = getServerNow();
       setRoom(next);
+      setClockNow(now);
       if (next) setWasEverInRoom(true);
       setLoading(false);
+
+      // Track exact arrival time when server pushes `buzzerState: 'open'`
+      const nextOpenKey =
+        next?.phase === 'clue' && next.buzzerState === 'open' && next.activeClue
+          ? `${next.activeClue.clueId}-${next.activeClue.attemptedPlayerIds.length}`
+          : null;
+      if (nextOpenKey && nextOpenKey !== lastOpenKeyRef.current) {
+        localBuzzerOpenedAtRef.current = performance.now();
+      }
+      lastOpenKeyRef.current = nextOpenKey;
+
+      // Anchor answer countdown locally on arrival so device clock skew never shortens/extends it
+      const nextAnsweringKey =
+        next?.phase === 'clue' && next.buzzerState === 'answering' && next.activeClue
+          ? `${next.activeClue.clueId}-${next.activeClue.isDailyDouble ? next.activeClue.dailyDoublePlayerId : next.activeBuzzerPlayerId}-${next.answerEndsAt}`
+          : null;
+      if (nextAnsweringKey !== lastAnswerKeyRef.current) {
+        lastAnswerKeyRef.current = nextAnsweringKey;
+        if (nextAnsweringKey && next?.activeClue) {
+          setLocalAnswerDeadline(
+            now + (next.activeClue.isDailyDouble ? DD_ANSWER_TIMEOUT_MS : ANSWER_TIMEOUT_MS)
+          );
+        } else {
+          setLocalAnswerDeadline(null);
+        }
+      }
+
+      // Anchor Final Jeopardy 30s countdown locally on arrival
+      const nextIsFinal = next?.phase === 'final_clue';
+      if (nextIsFinal !== wasFinalClueRef.current) {
+        wasFinalClueRef.current = nextIsFinal;
+        setLocalFinalDeadline(nextIsFinal ? now + 30000 : null);
+      }
     });
     return unsub;
   }, [code]);
@@ -135,9 +180,9 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
     };
   }, []);
 
-  // Tick timer smoothly during reading beat, answer countdown, or Final Jeopardy countdown
+  // Tick timer smoothly during answer countdown or Final Jeopardy countdown
   const needsTicker =
-    (room?.phase === 'clue' && (room.buzzerState === 'reading' || room.buzzerState === 'answering')) ||
+    (room?.phase === 'clue' && room.buzzerState === 'answering') ||
     room?.phase === 'final_clue';
 
   useEffect(() => {
@@ -163,20 +208,44 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
         : room.activeBuzzerPlayerId === playerId)
   );
 
+  // Server-synced buzzer opening: after READING_BEAT_MS, Host commits `buzzerState: 'open'`
+  // via Firestore transaction so ALL phones (Host included!) and the TV flash gold together!
+  // Non-Host clients schedule a +1.5s resilience fallback in case the Host phone temporarily sleeps.
+  const readingClueId =
+    room?.phase === 'clue' &&
+    room.buzzerState === 'reading' &&
+    room.activeClue &&
+    !room.activeClue.isDailyDouble
+      ? room.activeClue.clueId
+      : null;
+
+  useEffect(() => {
+    if (!readingClueId) return;
+    const delayMs = isHost ? READING_BEAT_MS : READING_BEAT_MS + 1500;
+    const timer = window.setTimeout(() => {
+      openBuzzers(code, readingClueId);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [readingClueId, isHost, code]);
+
+  const answeringKey =
+    room?.phase === 'clue' && room.buzzerState === 'answering' && room.activeClue
+      ? `${room.activeClue.clueId}-${room.activeClue.isDailyDouble ? room.activeClue.dailyDoublePlayerId : room.activeBuzzerPlayerId}-${room.answerEndsAt}`
+      : null;
+
   // Auto-submit timeout when answering player's clock hits 0
   const answerTimeLeftMs =
-    room?.phase === 'clue' && room.buzzerState === 'answering' && room.answerEndsAt
-      ? Math.max(0, room.answerEndsAt - clockNow)
+    room?.phase === 'clue' && room.buzzerState === 'answering' && localAnswerDeadline
+      ? Math.max(0, localAnswerDeadline - clockNow)
       : 0;
 
   useEffect(() => {
-    if (!isAnsweringPlayer || !room?.answerEndsAt) return;
-    const key = `${room.activeClue?.clueId}-${room.answerEndsAt}`;
-    if (answerTimeLeftMs <= 0 && autoTimeoutFiredRef.current !== key) {
-      autoTimeoutFiredRef.current = key;
+    if (!isAnsweringPlayer || !answeringKey || !localAnswerDeadline) return;
+    if (answerTimeLeftMs <= 0 && autoTimeoutFiredRef.current !== answeringKey) {
+      autoTimeoutFiredRef.current = answeringKey;
       submitTypedAnswer(code, playerId, answerText);
     }
-  }, [isAnsweringPlayer, answerTimeLeftMs, room?.answerEndsAt, room?.activeClue?.clueId, code, playerId, answerText]);
+  }, [isAnsweringPlayer, answerTimeLeftMs, answeringKey, localAnswerDeadline, code, playerId, answerText]);
 
   // Auto-stop Google Cast & delete finished room from Firestore 15s after game finishes
   useEffect(() => {
@@ -197,21 +266,17 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
     return Math.max(highestBoardVal, me?.score || 0);
   }, [room, me?.score]);
 
-  const readingRemainingMs =
-    room?.phase === 'clue' && room.buzzerState === 'reading' && room.clueReadingEndsAt
-      ? Math.max(0, room.clueReadingEndsAt - clockNow)
-      : 0;
-
+  // Strictly driven by server-committed buzzerState === 'open' so every phone lights up together!
   const isBuzzerLiveNow = Boolean(
     room?.phase === 'clue' &&
       room.activeClue &&
       !room.activeClue.isDailyDouble &&
-      (room.buzzerState === 'open' || (room.buzzerState === 'reading' && readingRemainingMs <= 0))
+      room.buzzerState === 'open'
   );
 
   const finalTimeLeftSec =
-    room?.phase === 'final_clue' && room.finalTimerEndsAt
-      ? Math.ceil(Math.max(0, room.finalTimerEndsAt - clockNow) / 1000)
+    room?.phase === 'final_clue' && localFinalDeadline
+      ? Math.ceil(Math.max(0, localFinalDeadline - clockNow) / 1000)
       : 0;
 
   const handleJoin = async (e: React.FormEvent) => {
@@ -284,7 +349,11 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
     if (isBuzzerLiveNow) {
       setAnswerText('');
       triggerHaptic(45);
-      const res = await buzzIn(code, playerId, me.name);
+      const localReaction =
+        localBuzzerOpenedAtRef.current > 0
+          ? Math.max(0, performance.now() - localBuzzerOpenedAtRef.current)
+          : undefined;
+      const res = await buzzIn(code, playerId, me.name, localReaction);
       if (res.accepted) {
         triggerHaptic([50, 35, 80]);
         if (!room.tvConnected) soundEngine.playBuzzIn();

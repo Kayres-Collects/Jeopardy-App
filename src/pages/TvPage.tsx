@@ -24,13 +24,38 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
   const [loading, setLoading] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [clockNow, setClockNow] = useState(() => getServerNow());
+  const [localAnswerDeadline, setLocalAnswerDeadline] = useState<number | null>(null);
+  const [localFinalDeadline, setLocalFinalDeadline] = useState<number | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const lastSoundIdRef = useRef<string | null>(null);
+  const lastAnswerKeyRef = useRef<string | null>(null);
+  const wasFinalClueRef = useRef(false);
 
   useEffect(() => {
     const unsub = subscribeRoom(code, (next) => {
+      const now = getServerNow();
       setRoom(next);
+      setClockNow(now);
       setLoading(false);
+
+      const nextAnsweringKey =
+        next?.phase === 'clue' && next.buzzerState === 'answering' && next.activeClue
+          ? `${next.activeClue.clueId}-${next.activeClue.isDailyDouble ? next.activeClue.dailyDoublePlayerId : next.activeBuzzerPlayerId}-${next.answerEndsAt}`
+          : null;
+      if (nextAnsweringKey !== lastAnswerKeyRef.current) {
+        lastAnswerKeyRef.current = nextAnsweringKey;
+        if (nextAnsweringKey && next?.activeClue) {
+          setLocalAnswerDeadline(now + (next.activeClue.isDailyDouble ? 22000 : 16000));
+        } else {
+          setLocalAnswerDeadline(null);
+        }
+      }
+
+      const nextIsFinal = next?.phase === 'final_clue';
+      if (nextIsFinal !== wasFinalClueRef.current) {
+        wasFinalClueRef.current = nextIsFinal;
+        setLocalFinalDeadline(nextIsFinal ? now + 30000 : null);
+      }
     });
     return unsub;
   }, [code]);
@@ -121,25 +146,20 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
   }, [room?.phase, code]);
 
   const timeLeftSec =
-    room?.phase === 'final_clue' && room.finalTimerEndsAt
-      ? Math.ceil(Math.max(0, room.finalTimerEndsAt - clockNow) / 1000)
-      : 0;
-
-  const readingRemainingMs =
-    room?.phase === 'clue' && room.buzzerState === 'reading' && room.clueReadingEndsAt
-      ? Math.max(0, room.clueReadingEndsAt - clockNow)
+    room?.phase === 'final_clue' && localFinalDeadline
+      ? Math.ceil(Math.max(0, localFinalDeadline - clockNow) / 1000)
       : 0;
 
   const answerTimeLeftSec =
-    room?.phase === 'clue' && room.buzzerState === 'answering' && room.answerEndsAt
-      ? Math.ceil(Math.max(0, room.answerEndsAt - clockNow) / 1000)
+    room?.phase === 'clue' && room.buzzerState === 'answering' && localAnswerDeadline
+      ? Math.ceil(Math.max(0, localAnswerDeadline - clockNow) / 1000)
       : 0;
 
   const isBuzzersOpenNow = Boolean(
     room?.phase === 'clue' &&
       room.activeClue &&
       !room.activeClue.isDailyDouble &&
-      (room.buzzerState === 'open' || (room.buzzerState === 'reading' && readingRemainingMs <= 0))
+      room.buzzerState === 'open'
   );
 
   const handleToggleFs = async () => {

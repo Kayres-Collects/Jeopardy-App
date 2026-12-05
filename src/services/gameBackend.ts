@@ -28,9 +28,9 @@ const LOCAL_ROOM_PREFIX = 'jeopardy_room_v1_';
 const CHANNEL_NAME = 'jeopardy_live_sync_v1';
 const ROOM_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-const READING_BEAT_MS = 5000;
-const ANSWER_TIMEOUT_MS = 16000;
-const DD_ANSWER_TIMEOUT_MS = 22000;
+export const READING_BEAT_MS = 5000;
+export const ANSWER_TIMEOUT_MS = 16000;
+export const DD_ANSWER_TIMEOUT_MS = 22000;
 
 let broadcastChannel: BroadcastChannel | null = null;
 function getLocalChannel(): BroadcastChannel | null {
@@ -633,10 +633,38 @@ export async function submitDailyDoubleWager(roomCode: string, wager: number): P
   });
 }
 
+/**
+ * Opens buzzers via a server-authoritative Firestore transaction so Host, all player phones,
+ * and the TV receive the `buzzerState: 'open'` snapshot simultaneously (zero device clock skew,
+ * and no optimistic local head-start for the Host).
+ */
+export async function openBuzzers(roomCode: string, clueId: string): Promise<void> {
+  const now = getServerNow();
+  await mutateRoom(roomCode, (r) => {
+    if (
+      r.phase !== 'clue' ||
+      !r.activeClue ||
+      r.activeClue.clueId !== clueId ||
+      r.activeClue.isDailyDouble ||
+      r.buzzerState !== 'reading'
+    ) {
+      return null;
+    }
+    return {
+      ...r,
+      buzzerState: 'open',
+      clueReadingEndsAt: null,
+      buzzerOpenedAt: now,
+      buzzQueue: {},
+    };
+  });
+}
+
 export async function buzzIn(
   roomCode: string,
   playerId: string,
-  playerName: string
+  playerName: string,
+  localReactionMs?: number
 ): Promise<{ accepted: boolean; reactionMs: number }> {
   const now = getServerNow();
   let accepted = false;
@@ -647,12 +675,14 @@ export async function buzzIn(
     const attempted = r.activeClue.attemptedPlayerIds || [];
     if (attempted.includes(playerId)) return null;
 
-    const isOpen =
-      r.buzzerState === 'open' ||
-      (r.buzzerState === 'reading' && now >= (r.clueReadingEndsAt || 0));
+    // Strictly require server-synced 'open' state — never allow local clock skew to buzz early!
+    if (r.buzzerState !== 'open') return null;
 
-    const openedAt = r.buzzerOpenedAt || r.clueReadingEndsAt || now;
-    reactionMs = Math.max(0, Math.round(now - openedAt));
+    const openedAt = r.buzzerOpenedAt || now;
+    reactionMs =
+      typeof localReactionMs === 'number' && Number.isFinite(localReactionMs) && localReactionMs >= 0
+        ? Math.round(localReactionMs)
+        : Math.max(0, Math.round(now - openedAt));
     const entry: BuzzEntry = r.buzzQueue[playerId] || {
       playerId,
       playerName,
@@ -665,7 +695,7 @@ export async function buzzIn(
       [playerId]: entry,
     };
 
-    if (isOpen && !r.activeBuzzerPlayerId) {
+    if (!r.activeBuzzerPlayerId) {
       accepted = true;
       return {
         ...r,
