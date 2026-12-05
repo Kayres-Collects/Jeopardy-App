@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Jeopardy Live — Google Cast TV Receiver</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: radial-gradient(ellipse 85% 60% at 50% 0%, #0b2254 0%, #050d22 75%);
+        color: #f6f2e9;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+      #splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: 1rem;
+        padding: 2rem;
+      }
+      #splash h1 {
+        font-size: 4rem;
+        font-weight: 800;
+        letter-spacing: 0.14em;
+        margin: 0;
+        color: #f0b429;
+        text-transform: uppercase;
+      }
+      #splash p {
+        font-size: 1.5rem;
+        color: #a8b7d4;
+        margin: 0;
+      }
+      #board-frame {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        border: none;
+        display: none;
+      }
+    </style>
+    <script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+  </head>
+  <body>
+    <div id="splash">
+      <h1>JEOPARDY LIVE</h1>
+      <p id="status-text">Connected to TV — Loading game board...</p>
+    </div>
+    <iframe id="board-frame" title="Jeopardy Live TV Board" allow="autoplay"></iframe>
+
+    <script>
+      (function () {
+        const NAMESPACE = 'urn:x-cast:com.jeopardylive.board';
+        const splash = document.getElementById('splash');
+        const statusText = document.getElementById('status-text');
+        const frame = document.getElementById('board-frame');
+
+        function loadRoom(roomCode) {
+          const clean = String(roomCode || '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9]/g, '');
+          if (!clean) return;
+          frame.src = './#/tv/' + encodeURIComponent(clean);
+          frame.style.display = 'block';
+          splash.style.display = 'none';
+        }
+
+        // Allow direct testing via ?room=ABCD query param
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('room')) {
+          loadRoom(params.get('room'));
+        }
+
+        if (window.cast && window.cast.framework) {
+          const context = window.cast.framework.CastReceiverContext.getInstance();
+
+          context.addCustomMessageListener(NAMESPACE, function (event) {
+            const payload =
+              typeof event.data === 'string' ? JSON.parse(event.data) : event.data || {};
+            if (payload && payload.type === 'LOAD_ROOM' && payload.roomCode) {
+              loadRoom(payload.roomCode);
+            }
+          });
+
+          const options = new window.cast.framework.CastReceiverOptions();
+          options.disableIdleTimeout = true;
+          options.customNamespaces = {};
+          options.customNamespaces[NAMESPACE] = window.cast.framework.system.MessageType.JSON;
+
+          context.start(options);
+          statusText.textContent = 'Ready — Waiting for room code from phone...';
+        }
+      })();
+    </script>
+  </body>
+</html>
