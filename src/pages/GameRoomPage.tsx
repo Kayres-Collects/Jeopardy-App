@@ -39,7 +39,7 @@ import {
   hasFinalJeopardy,
   joinRoom,
   leaveRoom,
-  overrideLastAttemptCorrect,
+  overrideClueWinner,
   removePlayer,
   selectClue,
   setTvConnected,
@@ -982,9 +982,9 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => overrideLastAttemptCorrect(code)}
+                    onClick={() => overrideClueWinner(code, room.activeClue!.lastAttempt!.playerId)}
                   >
-                    Accept Answer
+                    Accept {room.activeClue.lastAttempt.playerName}&apos;s Answer
                   </button>
                 )}
               </div>
@@ -1087,49 +1087,146 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
               )
             ) : room.buzzerState === 'revealed' || room.activeClue.answerRevealed ? (
               /* SUB-STATE: REVEALED ANSWER */
-              <div className="panel" style={{ width: '100%', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-                {room.activeClue.lastAttempt?.correct ? (
-                  <div style={{ color: 'var(--emerald-bright)', fontWeight: 800, fontSize: '1.05rem' }}>
-                    {room.activeClue.lastAttempt.playerName} got it right! (+$
-                    {room.activeClue.lastAttempt.value.toLocaleString()})
-                  </div>
-                ) : room.activeClue.lastAttempt ? (
-                  <div style={{ color: 'var(--crimson)', fontWeight: 700, fontSize: '0.94rem' }}>
-                    {room.activeClue.lastAttempt.playerName} answered &ldquo;
-                    {room.activeClue.lastAttempt.text}&rdquo; &mdash; Incorrect
-                  </div>
-                ) : (
-                  <div style={{ color: 'var(--text-secondary)', fontWeight: 700, fontSize: '0.92rem' }}>
-                    Time&apos;s up — nobody buzzed in
-                  </div>
-                )}
+              (() => {
+                const clueAttempts =
+                  room.activeClue.attempts && room.activeClue.attempts.length > 0
+                    ? room.activeClue.attempts
+                    : room.activeClue.lastAttempt
+                      ? [room.activeClue.lastAttempt]
+                      : [];
+                const attemptedIds = new Set(clueAttempts.map((a) => a.playerId));
+                const otherPlayers = players.filter((p) => !attemptedIds.has(p.id));
 
-                <div className="host-answer-box" style={{ textAlign: 'center' }}>
-                  <div className="host-answer-label">Correct Answer</div>
-                  <div className="host-answer-text">{room.activeClue.answer}</div>
-                </div>
+                return (
+                  <div className="panel" style={{ width: '100%', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                    {room.activeClue.lastAttempt?.correct ? (
+                      <div style={{ color: 'var(--emerald-bright)', fontWeight: 800, fontSize: '1.05rem' }}>
+                        {room.activeClue.lastAttempt.playerName} got it right! (+$
+                        {room.activeClue.lastAttempt.value.toLocaleString()})
+                      </div>
+                    ) : clueAttempts.length > 0 ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                        <div style={{ color: 'var(--crimson)', fontWeight: 700, fontSize: '0.9rem' }}>
+                          No automatic match
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                          {clueAttempts.map((att, idx) => (
+                            <div key={`${att.playerId}-${att.at}`}>
+                              <strong style={{ color: 'var(--text-primary)' }}>
+                                #{idx + 1} {att.playerName}:
+                              </strong>{' '}
+                              &ldquo;{att.text}&rdquo;
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ color: 'var(--text-secondary)', fontWeight: 700, fontSize: '0.92rem' }}>
+                        Time&apos;s up — nobody buzzed in
+                      </div>
+                    )}
 
-                {isHost && room.activeClue.lastAttempt && !room.activeClue.lastAttempt.correct && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => overrideLastAttemptCorrect(code)}
-                  >
-                    Host Override: Accept {room.activeClue.lastAttempt.playerName}&apos;s Answer
-                  </button>
-                )}
+                    <div className="host-answer-box" style={{ textAlign: 'center' }}>
+                      <div className="host-answer-label">Correct Answer</div>
+                      <div className="host-answer-text">{room.activeClue.answer}</div>
+                    </div>
 
-                {(isHost || room.controllingPlayerId === playerId) && (
-                  <button
-                    type="button"
-                    id="room-next-clue-btn"
-                    className="btn btn-gold btn-lg"
-                    onClick={() => closeClueToBoard(code, true)}
-                  >
-                    Next Clue <ArrowRight size={17} />
-                  </button>
-                )}
-              </div>
+                    {isHost && !room.activeClue.lastAttempt?.correct && players.length > 0 && (
+                      <div
+                        style={{
+                          padding: '0.75rem',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'hsl(224, 52%, 9%)',
+                          border: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.5rem',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--gold)' }}>
+                          Host Override &mdash; Award Question To:
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                          {clueAttempts.map((att, idx) => {
+                            const pObj = room.players[att.playerId];
+                            if (!pObj) return null;
+                            return (
+                              <button
+                                key={`${att.playerId}-${att.at}`}
+                                type="button"
+                                className="btn btn-sm"
+                                style={{
+                                  width: '100%',
+                                  justifyContent: 'space-between',
+                                  textAlign: 'left',
+                                  padding: '0.48rem 0.7rem',
+                                }}
+                                onClick={() => overrideClueWinner(code, att.playerId)}
+                              >
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+                                  <span style={{ color: 'var(--gold)', fontWeight: 800 }}>#{idx + 1}</span>
+                                  <span className="player-swatch" style={{ background: pObj.color }} />
+                                  <strong style={{ whiteSpace: 'nowrap' }}>{pObj.name}</strong>
+                                  <span
+                                    style={{
+                                      color: 'var(--text-muted)',
+                                      fontSize: '0.76rem',
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    &ldquo;{att.text}&rdquo;
+                                  </span>
+                                </span>
+                                <span style={{ color: 'var(--emerald-bright)', fontWeight: 800, fontSize: '0.76rem', flexShrink: 0 }}>
+                                  Award
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          {otherPlayers.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: clueAttempts.length > 0 ? '0.15rem' : 0 }}>
+                              {otherPlayers.map((p) => (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  style={{ padding: '0.35rem 0.65rem', fontSize: '0.78rem' }}
+                                  onClick={() => overrideClueWinner(code, p.id)}
+                                >
+                                  <span className="player-swatch" style={{ background: p.color }} />
+                                  Award {p.name}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {clueAttempts.length >= 2 && (
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                            Awarding an earlier guess automatically refunds misses after them.
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {(isHost || room.controllingPlayerId === playerId) && (
+                      <button
+                        type="button"
+                        id="room-next-clue-btn"
+                        className="btn btn-gold btn-lg"
+                        onClick={() => closeClueToBoard(code, true)}
+                      >
+                        Next Clue <ArrowRight size={17} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })()
             ) : (
               /* SUB-STATE: READING BEAT -> OPEN BUZZER DOME (OR STEAL!) */
               <>
@@ -1170,9 +1267,7 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                     <>
                       <Lock size={26} style={{ opacity: 0.65 }} />
                       <span className="buzzer-dome-label">GET READY</span>
-                      <span className="buzzer-dome-sub">
-                        Opens in {(readingRemainingMs / 1000).toFixed(1)}s
-                      </span>
+                      <span className="buzzer-dome-sub">Wait for gold...</span>
                     </>
                   )}
                 </button>

@@ -122,6 +122,7 @@ function normalizeRoom(raw: RoomState | null): RoomState | null {
       ? {
           ...raw.activeClue,
           attemptedPlayerIds: raw.activeClue.attemptedPlayerIds || [],
+          attempts: Array.isArray(raw.activeClue.attempts) ? raw.activeClue.attempts : [],
           lastAttempt: raw.activeClue.lastAttempt ?? null,
         }
       : null,
@@ -592,6 +593,7 @@ export async function selectClue(
       dailyDoubleWager: null,
       answerRevealed: false,
       attemptedPlayerIds: [],
+      attempts: [],
       lastAttempt: null,
     };
 
@@ -720,6 +722,8 @@ export async function submitTypedAnswer(
       at: now,
     };
 
+    const nextAttempts = [...(active.attempts || []), attempt];
+
     if (correct) {
       return {
         ...r,
@@ -731,6 +735,7 @@ export async function submitTypedAnswer(
         activeClue: {
           ...active,
           answerRevealed: true,
+          attempts: nextAttempts,
           lastAttempt: attempt,
         },
         usedClueIds: { ...r.usedClueIds, [active.clueId]: true },
@@ -752,6 +757,7 @@ export async function submitTypedAnswer(
         activeClue: {
           ...active,
           attemptedPlayerIds: attempted,
+          attempts: nextAttempts,
           answerRevealed: true,
           lastAttempt: attempt,
         },
@@ -773,6 +779,7 @@ export async function submitTypedAnswer(
       activeClue: {
         ...active,
         attemptedPlayerIds: attempted,
+        attempts: nextAttempts,
         lastAttempt: attempt,
       },
       lastSound: makeSoundCue('incorrect'),
@@ -783,34 +790,87 @@ export async function submitTypedAnswer(
 }
 
 /**
- * Fairness override: if auto-grading rejected a close synonym or alternate spelling,
- * the Host can accept the last wrong attempt (refunds penalty + awards full value + board control).
+ * Fairness override: lets the Host award the active clue to ANY player (not just the last
+ * person who guessed). If that player previously missed, their penalty is refunded + full value
+ * awarded, AND anyone who guessed wrong AFTER them is automatically refunded since the clue
+ * should have ended on the winner's answer!
  */
-export async function overrideLastAttemptCorrect(roomCode: string): Promise<void> {
+export async function overrideClueWinner(roomCode: string, winnerPlayerId: string): Promise<void> {
+  const now = getServerNow();
   await mutateRoom(roomCode, (r) => {
     const active = r.activeClue;
-    const last = active?.lastAttempt;
-    if (!active || !last || last.correct) return null;
-    const player = r.players[last.playerId];
-    if (!player) return null;
+    if (!active || active.lastAttempt?.correct) return null;
+    const winner = r.players[winnerPlayerId];
+    if (!winner) return null;
+
+    const existingAttempts: AnswerAttempt[] =
+      active.attempts && active.attempts.length > 0
+        ? active.attempts
+        : active.lastAttempt
+          ? [active.lastAttempt]
+          : [];
+
+    const winnerAttemptIdx = existingAttempts.findIndex(
+      (a) => a.playerId === winnerPlayerId && !a.correct
+    );
+
+    const nextPlayers: Record<string, Player> = { ...r.players };
+
+    if (winnerAttemptIdx >= 0) {
+      const winAttempt = existingAttempts[winnerAttemptIdx];
+      // Undo winner's -value penalty and grant +value
+      nextPlayers[winnerPlayerId] = {
+        ...nextPlayers[winnerPlayerId],
+        score: nextPlayers[winnerPlayerId].score + winAttempt.value * 2,
+      };
+
+      // Refund any subsequent players who only guessed wrong because the clue stayed open
+      for (let i = winnerAttemptIdx + 1; i < existingAttempts.length; i++) {
+        const later = existingAttempts[i];
+        if (!later.correct && nextPlayers[later.playerId]) {
+          nextPlayers[later.playerId] = {
+            ...nextPlayers[later.playerId],
+            score: nextPlayers[later.playerId].score + later.value,
+          };
+        }
+      }
+    } else {
+      // Awarded directly to a player who hadn't attempted yet
+      nextPlayers[winnerPlayerId] = {
+        ...nextPlayers[winnerPlayerId],
+        score: nextPlayers[winnerPlayerId].score + active.value,
+      };
+    }
+
+    const winningAttempt: AnswerAttempt =
+      winnerAttemptIdx >= 0
+        ? { ...existingAttempts[winnerAttemptIdx], correct: true }
+        : {
+            playerId: winner.id,
+            playerName: winner.name,
+            text: '(Host Override)',
+            correct: true,
+            value: active.value,
+            at: now,
+          };
+
+    const updatedAttempts: AnswerAttempt[] =
+      winnerAttemptIdx >= 0
+        ? existingAttempts.map((a, idx) => (idx === winnerAttemptIdx ? winningAttempt : a))
+        : [...existingAttempts, winningAttempt];
 
     return {
       ...r,
-      players: {
-        ...r.players,
-        [player.id]: {
-          ...player,
-          score: player.score + last.value * 2, // undo -value and grant +value
-        },
-      },
-      controllingPlayerId: player.id,
+      players: nextPlayers,
+      controllingPlayerId: winner.id,
       buzzerState: 'revealed',
       activeBuzzerPlayerId: null,
       answerEndsAt: null,
       activeClue: {
         ...active,
         answerRevealed: true,
-        lastAttempt: { ...last, correct: true },
+        attempts: updatedAttempts,
+        lastAttempt: winningAttempt,
       },
       usedClueIds: { ...r.usedClueIds, [active.clueId]: true },
       lastSound: makeSoundCue('correct'),

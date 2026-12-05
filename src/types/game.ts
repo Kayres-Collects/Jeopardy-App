@@ -99,6 +99,7 @@ export interface ActiveClueState {
   dailyDoubleWager?: number | null;
   answerRevealed: boolean;
   attemptedPlayerIds: string[];
+  attempts?: AnswerAttempt[];
   lastAttempt?: AnswerAttempt | null;
 }
 
