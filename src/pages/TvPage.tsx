@@ -94,6 +94,32 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
     return () => window.clearInterval(id);
   }, [needsTicker]);
 
+  // Auto-close casted TV screen 15 seconds after the game finishes
+  const [closeCountdown, setCloseCountdown] = useState<number>(15);
+  useEffect(() => {
+    if (room?.phase !== 'finished') return;
+    let remaining = 15;
+    const id = window.setInterval(() => {
+      remaining -= 1;
+      setCloseCountdown(Math.max(0, remaining));
+      if (remaining <= 0) {
+        window.clearInterval(id);
+        setTvConnected(code, false);
+        try {
+          window.parent?.postMessage({ type: 'END_CAST' }, '*');
+        } catch {
+          // ignore
+        }
+        try {
+          window.close();
+        } catch {
+          // ignore
+        }
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [room?.phase, code]);
+
   const timeLeftSec =
     room?.phase === 'final_clue' && room.finalTimerEndsAt
       ? Math.ceil(Math.max(0, room.finalTimerEndsAt - clockNow) / 1000)
@@ -484,6 +510,18 @@ export function TvPage({ roomCode, onNavigate }: TvPageProps) {
                 </div>
               ))}
             </div>
+            <p
+              style={{
+                marginTop: '1.75rem',
+                marginBottom: 0,
+                fontSize: '0.95rem',
+                color: 'var(--text-muted)',
+              }}
+            >
+              {closeCountdown > 0
+                ? `Closing TV cast automatically in ${closeCountdown}s...`
+                : 'Closing TV cast...'}
+            </p>
           </div>
         )}
       </main>

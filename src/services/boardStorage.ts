@@ -170,6 +170,9 @@ export function validateImportedBoard(raw: unknown, user?: AuthUser | null): Jeo
           clue: String(clue.clue || ''),
           answer: String(clue.answer || ''),
           isDailyDouble: Boolean(clue.isDailyDouble),
+          ...(typeof clue.requiredAnswerCount === 'number' && clue.requiredAnswerCount >= 1
+            ? { requiredAnswerCount: Math.floor(clue.requiredAnswerCount) }
+            : {}),
           ...(clue.imageUrl ? { imageUrl: String(clue.imageUrl) } : {}),
         }))
       : [],

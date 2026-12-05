@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
-import { FirebaseModal } from './components/FirebaseModal';
 import { BoardStudioPage } from './pages/BoardStudioPage';
 import { GameRoomPage } from './pages/GameRoomPage';
 import { HomePage, type BeforeInstallPromptEvent } from './pages/HomePage';
@@ -21,9 +20,7 @@ function parseHashRoute(): { pathname: string; params: URLSearchParams } {
 
 export function App() {
   const [route, setRoute] = useState(parseHashRoute);
-  const [showFirebaseModal, setShowFirebaseModal] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
-  const [backendVersion, setBackendVersion] = useState(0);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -51,7 +48,7 @@ export function App() {
       setAuthReady(true);
     });
     return unsub;
-  }, [backendVersion]);
+  }, []);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -91,17 +88,8 @@ export function App() {
           user={user}
           onNavigate={navigate}
           onOpenAuthModal={() => setShowAuthModal(true)}
-          onOpenFirebaseModal={() => setShowFirebaseModal(true)}
-          backendVersion={backendVersion}
           installPromptEvent={installPrompt}
           onTriggerInstall={handleInstallPwa}
-        />
-      )}
-
-      {showFirebaseModal && (
-        <FirebaseModal
-          onClose={() => setShowFirebaseModal(false)}
-          onChanged={() => setBackendVersion((v) => v + 1)}
         />
       )}
 

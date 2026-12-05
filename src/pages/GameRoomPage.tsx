@@ -8,6 +8,7 @@ import {
   Crown,
   Flag,
   Lock,
+  LogOut,
   MoreHorizontal,
   Play,
   QrCode,
@@ -22,17 +23,26 @@ import {
 } from 'lucide-react';
 import { CastModal } from '../components/CastModal';
 import { QRCodeCard } from '../components/QRCodeCard';
-import { buildRouteUrl, requestScreenWakeLock, triggerHaptic } from '../services/castHelper';
+import {
+  buildRouteUrl,
+  requestScreenWakeLock,
+  stopGoogleCastSession,
+  triggerHaptic,
+} from '../services/castHelper';
 import { getServerNow } from '../services/firebaseConfig';
 import {
   adjustPlayerScore,
   advanceFinalPhase,
   buzzIn,
   closeClueToBoard,
+  deleteRoom,
+  hasFinalJeopardy,
   joinRoom,
+  leaveRoom,
   overrideLastAttemptCorrect,
   removePlayer,
   selectClue,
+  setTvConnected,
   skipAndRevealClue,
   startFinalJeopardy,
   startGame,
@@ -98,6 +108,7 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
   const [clockNow, setClockNow] = useState(() => getServerNow());
   const lockoutTimerRef = useRef<number | null>(null);
   const autoTimeoutFiredRef = useRef<string | null>(null);
+  const [wasEverInRoom, setWasEverInRoom] = useState(false);
 
   // Daily Double & Final Jeopardy Inputs
   const [ddWagerInput, setDdWagerInput] = useState('400');
@@ -107,6 +118,7 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
   useEffect(() => {
     const unsub = subscribeRoom(code, (next) => {
       setRoom(next);
+      if (next) setWasEverInRoom(true);
       setLoading(false);
     });
     return unsub;
@@ -165,6 +177,16 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
       submitTypedAnswer(code, playerId, answerText);
     }
   }, [isAnsweringPlayer, answerTimeLeftMs, room?.answerEndsAt, room?.activeClue?.clueId, code, playerId, answerText]);
+
+  // Auto-stop Google Cast & delete finished room from Firestore 15s after game finishes
+  useEffect(() => {
+    if (!isHost || room?.phase !== 'finished') return;
+    const timer = window.setTimeout(() => {
+      stopGoogleCastSession();
+      deleteRoom(code);
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [isHost, room?.phase, code]);
 
   const maxDailyDoubleWager = useMemo(() => {
     if (!room) return 1000;
@@ -322,10 +344,12 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
     return (
       <div className="room-shell" style={{ alignItems: 'center', justifyContent: 'center', padding: '1.5rem', gap: '1rem', textAlign: 'center' }}>
         <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '2rem', margin: 0 }}>
-          Room &ldquo;{code}&rdquo; Not Found
+          {wasEverInRoom ? 'Game Ended' : `Room "${code}" Not Found`}
         </h1>
         <p style={{ color: 'var(--text-secondary)', margin: 0 }}>
-          Check the 4-letter code on the TV or start a new game.
+          {wasEverInRoom
+            ? 'This game room has finished and been cleaned up.'
+            : "Check the 4-letter code on the TV or start a new game."}
         </p>
         <button type="button" className="btn btn-gold" onClick={() => onNavigate('/')}>
           <ArrowLeft size={16} /> Back to Home
@@ -408,9 +432,12 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
   const alreadyAttempted = Boolean(room.activeClue?.attemptedPlayerIds.includes(playerId));
   const isMyDailyDouble =
     room.phase === 'daily_double_wager' && room.activeClue?.dailyDoublePlayerId === playerId;
-  const totalClues = room.board.categories.reduce((acc, c) => acc + c.clues.length, 0);
-  const usedCount = Object.keys(room.usedClueIds).length;
-  const allBoardCluesDone = usedCount >= totalClues && totalClues > 0;
+  const playableClues = room.board.categories.flatMap((c) =>
+    c.clues.filter((cl) => Boolean(cl.clue.trim()))
+  );
+  const allBoardCluesDone =
+    playableClues.length > 0 && playableClues.every((cl) => Boolean(room.usedClueIds[cl.id]));
+  const boardHasFinal = hasFinalJeopardy(room.board);
 
   return (
     <div className="room-shell">
@@ -446,7 +473,7 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
           <span className="room-code-badge">{code}</span>
 
-          {isHost && (
+          {isHost ? (
             <>
               <button
                 type="button"
@@ -470,6 +497,20 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                 <MoreHorizontal size={18} />
               </button>
             </>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              style={{ width: 34, height: 34 }}
+              title="Leave Room"
+              aria-label="Leave Room"
+              onClick={async () => {
+                await leaveRoom(code, playerId);
+                onNavigate('/');
+              }}
+            >
+              <LogOut size={16} />
+            </button>
           )}
         </div>
       </header>
@@ -702,15 +743,29 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                   BOARD COMPLETE!
                 </h2>
                 <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-                  Every square has been played. Time for Final Jeopardy!
+                  {boardHasFinal
+                    ? 'Every square has been played. Time for Final Jeopardy!'
+                    : 'Every square has been played!'}
                 </p>
                 {isHost && (
                   <button
                     type="button"
                     className="btn btn-gold btn-lg"
-                    onClick={() => startFinalJeopardy(code)}
+                    onClick={() =>
+                      boardHasFinal
+                        ? startFinalJeopardy(code)
+                        : advanceFinalPhase(code, 'finished')
+                    }
                   >
-                    <Flag size={17} /> Start Final Jeopardy
+                    {boardHasFinal ? (
+                      <>
+                        <Flag size={17} /> Start Final Jeopardy
+                      </>
+                    ) : (
+                      <>
+                        <Trophy size={17} /> Crown Champion!
+                      </>
+                    )}
                   </button>
                 )}
               </div>
@@ -725,13 +780,15 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                 </div>
 
                 {room.board.categories.map((cat, catIdx) => {
-                  const hasRemaining = cat.clues.some((cl) => !room.usedClueIds[cl.id]);
+                  const hasRemaining = cat.clues.some(
+                    (cl) => Boolean(cl.clue.trim()) && !room.usedClueIds[cl.id]
+                  );
                   return (
                     <div key={cat.id} className="mobile-cat-card" style={{ opacity: hasRemaining ? 1 : 0.45 }}>
                       <div className="mobile-cat-title">{cat.title}</div>
                       <div className="mobile-cat-values">
                         {cat.clues.map((clue, clueIdx) => {
-                          const used = Boolean(room.usedClueIds[clue.id]);
+                          const used = Boolean(room.usedClueIds[clue.id]) || !clue.clue.trim();
                           return (
                             <button
                               key={clue.id}
@@ -969,12 +1026,33 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                     />
                   </div>
 
+                  {room.activeClue.requiredAnswerCount && room.activeClue.requiredAnswerCount >= 2 && (
+                    <div
+                      style={{
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        color: 'var(--gold-bright)',
+                        padding: '0.4rem 0.65rem',
+                        borderRadius: 6,
+                        background: 'var(--gold-soft)',
+                        border: '1px solid var(--border-gold)',
+                      }}
+                    >
+                      Requires at least {room.activeClue.requiredAnswerCount} answers &mdash; separate
+                      with commas
+                    </div>
+                  )}
+
                   <input
                     id="typed-answer-input"
                     type="text"
                     className="input"
                     style={{ fontSize: '1.08rem', padding: '0.85rem 1rem' }}
-                    placeholder="Type your answer (e.g. Tokyo)..."
+                    placeholder={
+                      room.activeClue.requiredAnswerCount && room.activeClue.requiredAnswerCount >= 2
+                        ? `Type ${room.activeClue.requiredAnswerCount} answers separated by commas...`
+                        : 'Type your answer (e.g. Tokyo)...'
+                    }
                     value={answerText}
                     onChange={(e) => setAnswerText(e.target.value)}
                     autoFocus
@@ -1289,8 +1367,21 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                 </div>
               ))}
             </div>
-            <button type="button" className="btn btn-gold" style={{ marginTop: '0.5rem' }} onClick={() => onNavigate('/')}>
-              Back to Home
+            <button
+              type="button"
+              className="btn btn-gold"
+              style={{ marginTop: '0.5rem' }}
+              onClick={async () => {
+                if (isHost) {
+                  stopGoogleCastSession();
+                  await deleteRoom(code);
+                } else {
+                  await leaveRoom(code, playerId);
+                }
+                onNavigate('/');
+              }}
+            >
+              {isHost && room.tvConnected ? 'Close TV Cast & Return Home' : 'Back to Home'}
             </button>
           </div>
         )}
@@ -1365,11 +1456,23 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                   type="button"
                   className="btn"
                   onClick={() => {
-                    startFinalJeopardy(code);
+                    if (boardHasFinal) {
+                      startFinalJeopardy(code);
+                    } else {
+                      advanceFinalPhase(code, 'finished');
+                    }
                     setShowHostMenu(false);
                   }}
                 >
-                  <Flag size={16} /> Jump to Final Jeopardy
+                  {boardHasFinal ? (
+                    <>
+                      <Flag size={16} /> Jump to Final Jeopardy
+                    </>
+                  ) : (
+                    <>
+                      <Trophy size={16} /> End Game &amp; Crown Champion
+                    </>
+                  )}
                 </button>
               )}
 
@@ -1403,9 +1506,14 @@ export function GameRoomPage({ roomCode, user, onNavigate }: GameRoomPageProps) 
                 type="button"
                 className="btn btn-ghost"
                 style={{ marginTop: '0.5rem' }}
-                onClick={() => onNavigate('/')}
+                onClick={async () => {
+                  stopGoogleCastSession();
+                  await setTvConnected(code, false);
+                  await leaveRoom(code, playerId);
+                  onNavigate('/');
+                }}
               >
-                <ArrowLeft size={15} /> Leave Room
+                <ArrowLeft size={15} /> {room.tvConnected ? 'Stop TV Cast & Leave Room' : 'Leave Room'}
               </button>
             </div>
           </div>

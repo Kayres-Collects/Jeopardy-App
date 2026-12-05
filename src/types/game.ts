@@ -3,6 +3,7 @@ export interface Clue {
   value: number;
   clue: string;
   answer: string;
+  requiredAnswerCount?: number;
   isDailyDouble?: boolean;
   imageUrl?: string;
 }
@@ -91,6 +92,7 @@ export interface ActiveClueState {
   value: number;
   clue: string;
   answer: string;
+  requiredAnswerCount?: number;
   imageUrl?: string;
   isDailyDouble: boolean;
   dailyDoublePlayerId?: string | null;
@@ -117,6 +119,7 @@ export interface SoundCue {
 export interface RoomState {
   roomCode: string;
   createdAt: number;
+  lastActivityAt?: number;
   hostPlayerId: string | null;
   tvConnected: boolean;
   tvHeartbeatAt: number | null;

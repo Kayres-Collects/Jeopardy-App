@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   FileText,
+  Flag,
   Globe,
   Lock,
   LogIn,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { PdfImportModal } from '../components/PdfImportModal';
 import { createBlankBoard } from '../data/sampleBoards';
+import { splitMultiAnswers } from '../services/answerMatcher';
 import {
   deleteCustomBoard,
   exportBoardJson,
@@ -64,6 +66,8 @@ export function BoardStudioPage({
   const [editingCell, setEditingCell] = useState<{ catIdx: number; clueIdx: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
+  const [showMultiFlagsModal, setShowMultiFlagsModal] = useState(false);
+  const [flagPeekClueIds, setFlagPeekClueIds] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -599,6 +603,24 @@ export function BoardStudioPage({
                 </span>
 
                 <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                  {(() => {
+                    const flaggedCount = draft.categories.reduce(
+                      (acc, c) =>
+                        acc + c.clues.filter((cl) => splitMultiAnswers(cl.answer).length >= 2).length,
+                      0
+                    );
+                    return flaggedCount > 0 ? (
+                      <button
+                        type="button"
+                        id="studio-multi-flags-btn"
+                        className="btn btn-gold btn-sm"
+                        onClick={() => setShowMultiFlagsModal(true)}
+                        title="Configure required answer counts for comma-separated answers without seeing answers"
+                      >
+                        <Flag size={13} /> Multi-Answers ({flaggedCount})
+                      </button>
+                    ) : null;
+                  })()}
                   <button type="button" className="btn btn-ghost btn-sm" onClick={() => applyValueScale(200)}>
                     $200–$1000
                   </button>
@@ -694,6 +716,11 @@ export function BoardStudioPage({
 
                     {cat.clues.map((clue, clueIdx) => {
                       const hasContent = Boolean(clue.clue.trim() && clue.answer.trim());
+                      const multiItems = splitMultiAnswers(clue.answer);
+                      const multiReq =
+                        multiItems.length >= 2
+                          ? Math.min(multiItems.length, Math.max(1, clue.requiredAnswerCount || 1))
+                          : 0;
                       return (
                         <button
                           key={clue.id}
@@ -702,21 +729,22 @@ export function BoardStudioPage({
                           className={`studio-cell-btn ${hasContent ? '' : 'empty'}`}
                           onClick={() => setEditingCell({ catIdx, clueIdx })}
                         >
-                          {clue.isDailyDouble && (
+                          {multiItems.length >= 2 && (
                             <span
+                              title={`Multi-answer clue: requires ${multiReq} of ${multiItems.length} answers`}
                               style={{
                                 position: 'absolute',
                                 top: 4,
-                                right: 5,
-                                fontSize: '0.6rem',
+                                left: 5,
+                                fontSize: '0.58rem',
                                 fontWeight: 800,
                                 padding: '1px 4px',
                                 borderRadius: 4,
-                                background: 'var(--gold)',
-                                color: 'hsl(225, 76%, 10%)',
+                                background: 'var(--emerald)',
+                                color: 'hsl(156, 85%, 7%)',
                               }}
                             >
-                              DD
+                              {multiReq}/{multiItems.length}
                             </span>
                           )}
                           <span className="studio-cell-val">${clue.value}</span>
@@ -876,18 +904,72 @@ export function BoardStudioPage({
               </div>
 
               <div className="field">
-                <label htmlFor="edit-clue-answer">Correct Response (Shown Only to Host)</label>
+                <label htmlFor="edit-clue-answer">
+                  Correct Answer (separate multiple answers with commas)
+                </label>
                 <input
                   id="edit-clue-answer"
                   type="text"
                   className="input"
                   value={activeClueObj.answer}
-                  onChange={(e) =>
-                    updateClue(editingCell.catIdx, editingCell.clueIdx, { answer: e.target.value })
-                  }
-                  placeholder="What is...?"
+                  onChange={(e) => {
+                    const nextAns = e.target.value;
+                    const parts = splitMultiAnswers(nextAns);
+                    updateClue(editingCell.catIdx, editingCell.clueIdx, {
+                      answer: nextAns,
+                      requiredAnswerCount:
+                        parts.length >= 2
+                          ? Math.min(parts.length, Math.max(1, activeClueObj.requiredAnswerCount || 1))
+                          : undefined,
+                    });
+                  }}
+                  placeholder="e.g. Tokyo  or  Mercury, Venus, Earth"
                 />
               </div>
+
+              {/* AUTO POP-UP WHEN ANSWER HAS COMMAS SPLITTING MULTIPLE ANSWERS */}
+              {(() => {
+                const multiParts = splitMultiAnswers(activeClueObj.answer);
+                if (multiParts.length < 2) return null;
+                const currentReq = Math.min(
+                  multiParts.length,
+                  Math.max(1, activeClueObj.requiredAnswerCount || 1)
+                );
+                return (
+                  <div
+                    id="multi-answer-count-box"
+                    style={{
+                      padding: '0.75rem 0.9rem',
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--gold-soft)',
+                      border: '1px solid var(--border-gold)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <div style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--gold-bright)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                      {multiParts.length} Answers Detected &mdash; How many must a player get right?
+                    </div>
+                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      {Array.from({ length: multiParts.length }, (_, idx) => idx + 1).map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`btn btn-sm ${currentReq === n ? 'btn-gold' : 'btn-ghost'}`}
+                          onClick={() =>
+                            updateClue(editingCell.catIdx, editingCell.clueIdx, {
+                              requiredAnswerCount: n,
+                            })
+                          }
+                        >
+                          {n === 1 ? 'Any 1' : n === multiParts.length ? `All ${n}` : `At least ${n}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="field">
                 <label htmlFor="edit-clue-image">Optional Image URL (Visual Clue on TV)</label>
@@ -919,6 +1001,109 @@ export function BoardStudioPage({
           </div>
         </div>
       )}
+
+      {/* SPOILER-FREE MULTI-ANSWER FLAGS MODAL */}
+      {showMultiFlagsModal && (
+        <div className="modal-backdrop" onClick={() => setShowMultiFlagsModal(false)}>
+          <div className="modal-card" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <Flag size={20} color="var(--gold)" />
+                <h3>Multi-Answer Flags (Spoiler-Free)</h3>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                onClick={() => setShowMultiFlagsModal(false)}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p style={{ margin: '0 0 0.9rem', fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              These tiles have comma-separated answers. Pick how many answers a player must get right
+              without revealing any answers!
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', maxHeight: '55dvh', overflowY: 'auto' }}>
+              {draft.categories.flatMap((cat, catIdx) =>
+                cat.clues.map((cl, clueIdx) => {
+                  const parts = splitMultiAnswers(cl.answer);
+                  if (parts.length < 2) return null;
+                  const req = Math.min(parts.length, Math.max(1, cl.requiredAnswerCount || 1));
+                  const peek = Boolean(flagPeekClueIds[cl.id]);
+                  return (
+                    <div
+                      key={cl.id}
+                      style={{
+                        padding: '0.65rem 0.75rem',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'hsl(224, 52%, 9%)',
+                        border: '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.45rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.82rem', fontWeight: 700 }}>
+                          <span style={{ color: 'var(--gold)' }}>{cat.title}</span> &middot; ${cl.value}{' '}
+                          <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                            ({parts.length} answers)
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '0.18rem 0.45rem', fontSize: '0.72rem' }}
+                          onClick={() =>
+                            setFlagPeekClueIds((prev) => ({ ...prev, [cl.id]: !prev[cl.id] }))
+                          }
+                        >
+                          {peek ? 'Hide Clue' : 'Peek Clue Only'}
+                        </button>
+                      </div>
+
+                      {peek && (
+                        <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                          Clue: &ldquo;{cl.clue}&rdquo;
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Need right:</span>
+                        {Array.from({ length: parts.length }, (_, idx) => idx + 1).map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            className={`btn btn-sm ${req === n ? 'btn-gold' : 'btn-ghost'}`}
+                            style={{ padding: '0.22rem 0.55rem', fontSize: '0.74rem' }}
+                            onClick={() => updateClue(catIdx, clueIdx, { requiredAnswerCount: n })}
+                          >
+                            {n === 1 ? 'Any 1' : n === parts.length ? `All ${n}` : n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '1rem' }}>
+              <button
+                type="button"
+                className="btn btn-gold"
+                onClick={() => setShowMultiFlagsModal(false)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showPdfModal && (
         <PdfImportModal
           user={user}

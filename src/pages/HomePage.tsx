@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Database,
   Download,
   Edit3,
   Globe,
@@ -15,7 +14,6 @@ import {
 } from 'lucide-react';
 import { signOutUser } from '../services/authService';
 import { loadAllBoards } from '../services/boardStorage';
-import { getBackendMode } from '../services/firebaseConfig';
 import { createRoom, roomExists } from '../services/gameBackend';
 import { soundEngine } from '../services/soundEngine';
 import { PLAYER_COLORS, type AuthUser, type JeopardyBoard } from '../types/game';
@@ -24,8 +22,6 @@ interface HomePageProps {
   user: AuthUser | null;
   onNavigate: (path: string) => void;
   onOpenAuthModal: () => void;
-  onOpenFirebaseModal: () => void;
-  backendVersion: number;
   installPromptEvent: BeforeInstallPromptEvent | null;
   onTriggerInstall: () => void;
 }
@@ -41,8 +37,6 @@ export function HomePage({
   user,
   onNavigate,
   onOpenAuthModal,
-  onOpenFirebaseModal,
-  backendVersion,
   installPromptEvent,
   onTriggerInstall,
 }: HomePageProps) {
@@ -54,11 +48,9 @@ export function HomePage({
   const [creatingId, setCreatingId] = useState<string | null>(null);
   const [checkingJoin, setCheckingJoin] = useState(false);
 
-  const backendMode = getBackendMode();
-
   useEffect(() => {
     loadAllBoards(user).then(setBoards);
-  }, [backendVersion, user]);
+  }, [user]);
 
   const handleHostBoard = async (board: JeopardyBoard) => {
     soundEngine.unlock();
@@ -71,14 +63,10 @@ export function HomePage({
       const hostColor = localStorage.getItem('jeopardy_player_color') || PLAYER_COLORS[0];
 
       const room = await createRoom(board, { id: hostId, name: hostName, color: hostColor });
-      // Auto-join the host's device into the room as a player!
       sessionStorage.setItem(`jeopardy_player_id_${room.roomCode}`, hostId);
       onNavigate(`/room/${room.roomCode}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to create room.';
-      setHostError(
-        `Firestore error: ${msg}. Make sure your Cloud Firestore rules are published, or switch to Local Demo Mode in settings.`
-      );
+    } catch {
+      setHostError('Unable to create the game room right now. Please check your connection and try again.');
     } finally {
       setCreatingId(null);
     }
@@ -95,18 +83,13 @@ export function HomePage({
     try {
       const exists = await roomExists(code);
       if (!exists) {
-        setJoinError(
-          backendMode === 'local'
-            ? `Room "${code}" not found in this browser.`
-            : `Room "${code}" not found. Double-check the code.`
-        );
+        setJoinError(`Room "${code}" not found. Double-check the code with your host.`);
         return;
       }
       soundEngine.unlock();
       onNavigate(`/${target}/${code}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Connection failed.';
-      setJoinError(`Could not reach Firestore: ${msg}`);
+    } catch {
+      setJoinError('Could not connect to the game server. Please try again.');
     } finally {
       setCheckingJoin(false);
     }
@@ -132,7 +115,7 @@ export function HomePage({
 
   return (
     <div className="app-shell">
-      {/* CLEAN, SINGLE-ROW MOBILE-FRIENDLY TOPBAR */}
+      {/* CLEAN, SINGLE-ROW MOBILE-FRIENDLY TOPBAR (NO FIREBASE CONFIG BUTTON) */}
       <header className="topbar">
         <button type="button" className="brand-btn" onClick={() => onNavigate('/')}>
           <span className="brand-mark">
@@ -187,18 +170,6 @@ export function HomePage({
               <LogIn size={14} /> Sign In
             </button>
           )}
-
-          <button
-            type="button"
-            id="firebase-status-btn"
-            className="btn btn-ghost btn-icon"
-            style={{ width: 34, height: 34 }}
-            onClick={onOpenFirebaseModal}
-            title={backendMode === 'local' ? 'Local Demo Mode (Click to configure)' : 'Firestore Live'}
-            aria-label="Firebase Sync Settings"
-          >
-            <Database size={16} color={backendMode === 'firebase' ? 'var(--emerald-bright)' : 'var(--gold)'} />
-          </button>
         </div>
       </header>
 

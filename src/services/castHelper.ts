@@ -207,7 +207,17 @@ export async function startGoogleCastSession(
 export function stopGoogleCastSession(): void {
   try {
     const session = window.cast?.framework?.CastContext?.getInstance()?.getCurrentSession();
-    session?.endSession(true);
+    if (!session) return;
+    session
+      .sendMessage(CAST_NAMESPACE, { type: 'STOP_CAST' })
+      .catch(() => {})
+      .finally(() => {
+        try {
+          session.endSession(true);
+        } catch {
+          // ignore
+        }
+      });
   } catch {
     // ignore
   }

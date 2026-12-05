@@ -88,11 +88,27 @@
         if (window.cast && window.cast.framework) {
           const context = window.cast.framework.CastReceiverContext.getInstance();
 
+          const closeReceiver = function () {
+            try {
+              context.stop();
+            } catch (e) {
+              // fallback
+            }
+          };
+
+          window.addEventListener('message', function (ev) {
+            if (ev.data && ev.data.type === 'END_CAST') {
+              closeReceiver();
+            }
+          });
+
           context.addCustomMessageListener(NAMESPACE, function (event) {
             const payload =
               typeof event.data === 'string' ? JSON.parse(event.data) : event.data || {};
             if (payload && payload.type === 'LOAD_ROOM' && payload.roomCode) {
               loadRoom(payload.roomCode);
+            } else if (payload && payload.type === 'STOP_CAST') {
+              closeReceiver();
             }
           });
 

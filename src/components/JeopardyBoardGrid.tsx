@@ -39,7 +39,7 @@ export function JeopardyBoardGrid({
             return <div key={`${cat.id}-empty-${rowIdx}`} className="jeopardy-clue-cell used" />;
           }
 
-          const isUsed = Boolean(usedClueIds[clue.id]);
+          const isUsed = Boolean(usedClueIds[clue.id]) || !clue.clue.trim();
           const interactive = Boolean(onSelectClue) && !isUsed;
 
           return (

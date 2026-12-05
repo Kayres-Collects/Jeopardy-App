@@ -1,11 +1,16 @@
 import {
+  collection,
+  deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
+  query,
   runTransaction,
   setDoc,
   updateDoc,
-  deleteField,
+  where,
 } from 'firebase/firestore';
 import type {
   ActiveClueState,
@@ -23,7 +28,7 @@ const LOCAL_ROOM_PREFIX = 'jeopardy_room_v1_';
 const CHANNEL_NAME = 'jeopardy_live_sync_v1';
 const ROOM_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-const READING_BEAT_MS = 2200;
+const READING_BEAT_MS = 5000;
 const ANSWER_TIMEOUT_MS = 16000;
 const DD_ANSWER_TIMEOUT_MS = 22000;
 
@@ -172,7 +177,7 @@ async function mutateRoom(
       const current = normalizeRoom(snap.data() as RoomState)!;
       const next = updater(current);
       if (next) {
-        const clean = stripUndefined(next);
+        const clean = stripUndefined({ ...next, lastActivityAt: getServerNow() });
         tx.set(roomRef, clean);
         result = clean;
       } else {
@@ -181,7 +186,64 @@ async function mutateRoom(
     });
     return result;
   }
-  return updateLocalRoom(code, updater);
+  return updateLocalRoom(code, (r) => {
+    const next = updater(r);
+    return next ? { ...next, lastActivityAt: getServerNow() } : null;
+  });
+}
+
+export async function deleteRoom(roomCode: string): Promise<void> {
+  const code = roomCode.trim().toUpperCase();
+  if (!code) return;
+  const db = getFirebaseFirestore();
+  if (db) {
+    try {
+      await deleteDoc(doc(db, 'rooms', code));
+    } catch {
+      // ignore if already deleted
+    }
+    return;
+  }
+  localStorage.removeItem(LOCAL_ROOM_PREFIX + code);
+  notifyLocalListeners(code, null);
+  getLocalChannel()?.postMessage({ type: 'room_update', roomCode: code, room: null });
+}
+
+/**
+ * Background garbage collector: deletes abandoned rooms inactive for >4 hours
+ * (or legacy rooms created >12 hours ago) so Firestore stays clean even if everyone
+ * closes their browser tabs without clicking Leave.
+ */
+export async function cleanupStaleRooms(): Promise<void> {
+  const db = getFirebaseFirestore();
+  if (!db) return;
+
+  const now = getServerNow();
+  const inactiveCutoff = now - 4 * 60 * 60 * 1000; // 4 hours inactive
+  const legacyCutoff = now - 12 * 60 * 60 * 1000; // 12 hours old
+
+  try {
+    const staleSnap = await getDocs(
+      query(collection(db, 'rooms'), where('lastActivityAt', '<', inactiveCutoff), limit(20))
+    );
+    const deletions: Promise<void>[] = [];
+    staleSnap.forEach((d) => {
+      deletions.push(deleteDoc(d.ref).catch(() => {}));
+    });
+
+    const legacySnap = await getDocs(
+      query(collection(db, 'rooms'), where('createdAt', '<', legacyCutoff), limit(20))
+    );
+    legacySnap.forEach((d) => {
+      deletions.push(deleteDoc(d.ref).catch(() => {}));
+    });
+
+    if (deletions.length > 0) {
+      await Promise.all(deletions);
+    }
+  } catch {
+    // non-fatal background cleanup
+  }
 }
 
 export async function createRoom(
@@ -206,6 +268,7 @@ export async function createRoom(
   const initialRoom: RoomState = stripUndefined({
     roomCode,
     createdAt: now,
+    lastActivityAt: now,
     hostPlayerId: hostPlayer.id,
     tvConnected: false,
     tvHeartbeatAt: null,
@@ -236,6 +299,8 @@ export async function createRoom(
   const db = getFirebaseFirestore();
   if (db) {
     await setDoc(doc(db, 'rooms', roomCode), initialRoom);
+    // Fire-and-forget cleanup of old abandoned rooms in Firestore
+    cleanupStaleRooms();
   } else {
     writeLocalRoom(initialRoom);
   }
@@ -251,6 +316,7 @@ export async function setTvConnected(roomCode: string, connected: boolean): Prom
       await updateDoc(doc(db, 'rooms', code), {
         tvConnected: connected,
         tvHeartbeatAt: connected ? now : null,
+        lastActivityAt: now,
       });
     } catch {
       // ignore if room does not exist
@@ -261,6 +327,7 @@ export async function setTvConnected(roomCode: string, connected: boolean): Prom
     ...r,
     tvConnected: connected,
     tvHeartbeatAt: connected ? now : null,
+    lastActivityAt: now,
   }));
 }
 
@@ -379,20 +446,65 @@ export async function updatePlayerProfile(
   });
 }
 
+/**
+ * Removes a player from the room, and deletes the entire room document immediately
+ * if no players remain in the room!
+ */
 export async function removePlayer(roomCode: string, playerId: string): Promise<void> {
   const code = roomCode.toUpperCase();
   const db = getFirebaseFirestore();
   if (db) {
-    await updateDoc(doc(db, 'rooms', code), {
-      [`players.${playerId}`]: deleteField(),
+    const roomRef = doc(db, 'rooms', code);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomRef);
+      if (!snap.exists()) return;
+      const current = normalizeRoom(snap.data() as RoomState)!;
+      const players = { ...current.players };
+      delete players[playerId];
+      const remainingIds = Object.keys(players);
+      if (remainingIds.length === 0) {
+        tx.delete(roomRef);
+      } else {
+        const nextHost =
+          current.hostPlayerId === playerId ? remainingIds[0] : current.hostPlayerId;
+        const nextControl =
+          current.controllingPlayerId === playerId ? remainingIds[0] : current.controllingPlayerId;
+        tx.set(
+          roomRef,
+          stripUndefined({
+            ...current,
+            players,
+            hostPlayerId: nextHost,
+            controllingPlayerId: nextControl,
+            lastActivityAt: getServerNow(),
+          })
+        );
+      }
     });
     return;
   }
-  updateLocalRoom(code, (r) => {
-    const players = { ...r.players };
-    delete players[playerId];
-    return { ...r, players };
-  });
+
+  const current = readLocalRoom(code);
+  if (!current) return;
+  const players = { ...current.players };
+  delete players[playerId];
+  const remainingIds = Object.keys(players);
+  if (remainingIds.length === 0) {
+    await deleteRoom(code);
+  } else {
+    writeLocalRoom({
+      ...current,
+      players,
+      hostPlayerId: current.hostPlayerId === playerId ? remainingIds[0] : current.hostPlayerId,
+      controllingPlayerId:
+        current.controllingPlayerId === playerId ? remainingIds[0] : current.controllingPlayerId,
+      lastActivityAt: getServerNow(),
+    });
+  }
+}
+
+export async function leaveRoom(roomCode: string, playerId: string): Promise<void> {
+  await removePlayer(roomCode, playerId);
 }
 
 export async function adjustPlayerScore(roomCode: string, playerId: string, delta: number): Promise<void> {
@@ -473,6 +585,7 @@ export async function selectClue(
       value: clue.value,
       clue: clue.clue,
       answer: clue.answer,
+      ...(clue.requiredAnswerCount ? { requiredAnswerCount: clue.requiredAnswerCount } : {}),
       ...(clue.imageUrl ? { imageUrl: clue.imageUrl } : {}),
       isDailyDouble: isDD,
       dailyDoublePlayerId: isDD ? ddPlayerId : null,
@@ -587,7 +700,8 @@ export async function submitTypedAnswer(
 
     const player = r.players[playerId];
     const trimmed = answerText.trim();
-    const correct = trimmed.length > 0 && isAnswerCorrect(trimmed, active.answer);
+    const correct =
+      trimmed.length > 0 && isAnswerCorrect(trimmed, active.answer, active.requiredAnswerCount);
     wasCorrect = correct;
 
     const delta = correct ? active.value : -active.value;
@@ -719,10 +833,36 @@ export async function skipAndRevealClue(roomCode: string): Promise<void> {
   });
 }
 
+export function hasFinalJeopardy(board: JeopardyBoard): boolean {
+  return Boolean(board.finalJeopardy?.clue?.trim() && board.finalJeopardy?.answer?.trim());
+}
+
 export async function closeClueToBoard(roomCode: string, markUsed = true): Promise<void> {
   await mutateRoom(roomCode, (r) => {
     const nextUsed =
       markUsed && r.activeClue ? { ...r.usedClueIds, [r.activeClue.clueId]: true } : r.usedClueIds;
+
+    const playableClues = r.board.categories.flatMap((c) =>
+      c.clues.filter((cl) => Boolean(cl.clue.trim()))
+    );
+    const allPlayableDone =
+      playableClues.length > 0 && playableClues.every((cl) => Boolean(nextUsed[cl.id]));
+
+    // If all playable clues are done and Final Jeopardy was left blank, go straight to Champion screen!
+    if (allPlayableDone && !hasFinalJeopardy(r.board)) {
+      return {
+        ...r,
+        phase: 'finished',
+        usedClueIds: nextUsed,
+        activeClue: null,
+        buzzerState: 'locked',
+        clueReadingEndsAt: null,
+        answerEndsAt: null,
+        activeBuzzerPlayerId: null,
+        buzzQueue: {},
+        lastSound: makeSoundCue('board_start'),
+      };
+    }
 
     return {
       ...r,
@@ -744,6 +884,17 @@ export async function toggleTvQr(roomCode: string): Promise<void> {
 
 export async function startFinalJeopardy(roomCode: string): Promise<void> {
   await mutateRoom(roomCode, (r) => {
+    if (!hasFinalJeopardy(r.board)) {
+      return {
+        ...r,
+        phase: 'finished',
+        activeClue: null,
+        buzzerState: 'locked',
+        activeBuzzerPlayerId: null,
+        lastSound: makeSoundCue('board_start'),
+      };
+    }
+
     const resetPlayers: Record<string, Player> = {};
     Object.values(r.players).forEach((p) => {
       resetPlayers[p.id] = {

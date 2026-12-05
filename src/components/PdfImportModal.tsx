@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, FileText, Upload, X } from 'lucide-react';
+import { ArrowLeftRight, CheckCircle2, Eye, EyeOff, FileText, Flag, Upload, X } from 'lucide-react';
+import { splitMultiAnswers } from '../services/answerMatcher';
 import {
   importBoardFromPastedText,
   importBoardFromPdfFile,
@@ -21,12 +22,16 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
   const [pastedText, setPastedText] = useState('');
   const [result, setResult] = useState<PdfImportResult | null>(null);
   const [swapped, setSwapped] = useState(false);
+  const [showSamples, setShowSamples] = useState(false);
+  const [revealedClueIds, setRevealedClueIds] = useState<Record<string, boolean>>({});
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleFile = async (file: File) => {
     setError('');
     setResult(null);
     setSwapped(false);
+    setShowSamples(false);
+    setRevealedClueIds({});
     setParsing(true);
     try {
       const parsed = await importBoardFromPdfFile(file, user);
@@ -42,6 +47,8 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
     setError('');
     setResult(null);
     setSwapped(false);
+    setShowSamples(false);
+    setRevealedClueIds({});
     try {
       const parsed = importBoardFromPastedText(pastedText, user);
       setResult(parsed);
@@ -59,11 +66,50 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
     setSwapped((s) => !s);
   };
 
+  const setRequiredCount = (catIdx: number, clueIdx: number, count: number) => {
+    if (!result) return;
+    const nextBoard = structuredClone(result.board);
+    nextBoard.categories[catIdx].clues[clueIdx].requiredAnswerCount = count;
+    setResult({ ...result, board: nextBoard });
+  };
+
   const handleConfirm = () => {
     if (!result) return;
     onImportBoard(result.board);
     onClose();
   };
+
+  // Detect all comma-separated multi-answer clues (WITHOUT revealing the answers!)
+  const multiAnswerFlags: Array<{
+    catIdx: number;
+    clueIdx: number;
+    clueId: string;
+    catTitle: string;
+    value: number;
+    clueText: string;
+    optionCount: number;
+    requiredCount: number;
+  }> = [];
+
+  if (result) {
+    result.board.categories.forEach((cat, catIdx) => {
+      cat.clues.forEach((cl, clueIdx) => {
+        const parts = splitMultiAnswers(cl.answer);
+        if (parts.length >= 2) {
+          multiAnswerFlags.push({
+            catIdx,
+            clueIdx,
+            clueId: cl.id,
+            catTitle: cat.title,
+            value: cl.value,
+            clueText: cl.clue,
+            optionCount: parts.length,
+            requiredCount: Math.min(parts.length, Math.max(1, cl.requiredAnswerCount || 1)),
+          });
+        }
+      });
+    });
+  }
 
   const sampleClues =
     result?.board.categories
@@ -77,7 +123,7 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
             <FileText size={21} color="var(--gold)" />
@@ -89,9 +135,8 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
         </div>
 
         <p style={{ margin: '0 0 1rem', fontSize: '0.86rem', lineHeight: 1.55, color: 'var(--text-secondary)' }}>
-          Upload any <strong>JeopardyLabs Print PDF</strong> (Grid or Answer Key layout) to
-          automatically build all categories, values, clues, and answers—then tweak anything in the
-          editor before saving.
+          Upload any <strong>JeopardyLabs Print PDF</strong> (Grid or Answer Key) to build a board
+          instantly. Answers stay <strong>hidden by default</strong> so you can play too!
         </p>
 
         {/* Tabs */}
@@ -162,23 +207,23 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
               disabled={parsing}
               style={{
                 width: '100%',
-                padding: '1.85rem 1.25rem',
+                padding: '1.65rem 1.2rem',
                 borderRadius: 'var(--radius-md)',
                 border: '2px dashed var(--border-gold)',
                 background: 'hsl(224, 52%, 10%)',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
-                gap: '0.55rem',
+                gap: '0.5rem',
                 textAlign: 'center',
               }}
             >
-              <Upload size={28} color="var(--gold)" />
-              <strong style={{ fontSize: '0.98rem' }}>
+              <Upload size={26} color="var(--gold)" />
+              <strong style={{ fontSize: '0.95rem' }}>
                 {parsing ? 'Reading PDF...' : 'Tap to Choose a JeopardyLabs PDF (or Drag & Drop)'}
               </strong>
               <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                Runs 100% in your browser &middot; Supports both Grid &amp; Answer Key PDFs
+                Supports Grid &amp; Answer Key PDFs &middot; Spoiler-free import
               </span>
             </button>
           </div>
@@ -187,8 +232,8 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
             <textarea
               id="paste-jeopardylabs-text"
               className="textarea"
-              rows={6}
-              placeholder={`Paste text copied from JeopardyLabs Print / Answer Key...\n\nExample:\nSCIENCE\n100\nThis planet is closest to the Sun.\nMercury\n200\n...`}
+              rows={5}
+              placeholder="Paste text copied from JeopardyLabs Print / Answer Key..."
               value={pastedText}
               onChange={(e) => setPastedText(e.target.value)}
             />
@@ -209,7 +254,7 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
           </p>
         )}
 
-        {/* PARSED PREVIEW */}
+        {/* PARSED PREVIEW (SPOILER-FREE BY DEFAULT) */}
         {result && (
           <div
             style={{
@@ -220,34 +265,126 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
               border: '1px solid hsla(152, 66%, 44%, 0.35)',
               display: 'flex',
               flexDirection: 'column',
-              gap: '0.75rem',
+              gap: '0.8rem',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--emerald-bright)', fontWeight: 700, fontSize: '0.9rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--emerald-bright)', fontWeight: 700, fontSize: '0.88rem' }}>
                 <CheckCircle2 size={16} />
-                Extracted {result.stats.categoriesCount} categories &middot; {result.stats.cluesCount} clues &middot; {result.stats.answersCount} answers
+                {result.stats.categoriesCount} categories &middot; {result.stats.cluesCount} clues imported
               </div>
-              <button
-                type="button"
-                id="pdf-swap-qa-btn"
-                className="btn btn-ghost btn-sm"
-                onClick={handleSwap}
-                title="Swap clues and answers if they imported reversed"
-              >
-                <ArrowLeftRight size={13} /> {swapped ? 'Swapped' : 'Swap Clues ↔ Answers'}
-              </button>
+              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  id="pdf-swap-qa-btn"
+                  className="btn btn-ghost btn-sm"
+                  onClick={handleSwap}
+                  title="Swap clues and answers if they imported reversed"
+                >
+                  <ArrowLeftRight size={13} /> {swapped ? 'Swapped' : 'Swap Q↔A'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowSamples((s) => !s)}
+                >
+                  {showSamples ? <EyeOff size={13} /> : <Eye size={13} />}
+                  {showSamples ? 'Hide Preview' : 'Peek Q&A'}
+                </button>
+              </div>
             </div>
 
             <div style={{ fontSize: '0.84rem', fontWeight: 700 }}>
               Title: <span style={{ color: 'var(--gold)' }}>{result.board.title}</span>
             </div>
 
-            {sampleClues.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.07em', color: 'var(--text-muted)' }}>
-                  Sample Check (verify Clue vs. Answer looks right):
+            {/* SPOILER-FREE MULTI-ANSWER FLAGS */}
+            {multiAnswerFlags.length > 0 && (
+              <div
+                style={{
+                  padding: '0.75rem 0.85rem',
+                  borderRadius: 'var(--radius-sm)',
+                  background: 'hsla(42, 92%, 56%, 0.08)',
+                  border: '1px solid var(--border-gold)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.6rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', color: 'var(--gold-bright)', fontSize: '0.8rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  <Flag size={14} /> {multiAnswerFlags.length} Multi-Answer Clue
+                  {multiAnswerFlags.length === 1 ? '' : 's'} Flagged (Answers Hidden)
                 </div>
+                <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                  These clues have comma-separated answers. Choose how many a player needs to get
+                  right (answers stay hidden so nothing is spoiled!):
+                </p>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: 200, overflowY: 'auto' }}>
+                  {multiAnswerFlags.map((item) => {
+                    const showingClue = Boolean(revealedClueIds[item.clueId]);
+                    return (
+                      <div
+                        key={item.clueId}
+                        style={{
+                          padding: '0.55rem 0.65rem',
+                          borderRadius: 7,
+                          background: 'hsl(224, 48%, 12%)',
+                          border: '1px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.4rem',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                            <span style={{ color: 'var(--gold)' }}>{item.catTitle}</span> &middot; ${item.value}{' '}
+                            <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                              ({item.optionCount} answers)
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ padding: '0.18rem 0.45rem', fontSize: '0.7rem' }}
+                            onClick={() =>
+                              setRevealedClueIds((prev) => ({ ...prev, [item.clueId]: !prev[item.clueId] }))
+                            }
+                          >
+                            {showingClue ? 'Hide Clue' : 'Peek Clue Only'}
+                          </button>
+                        </div>
+
+                        {showingClue && (
+                          <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
+                            Clue: &ldquo;{item.clueText}&rdquo;
+                          </div>
+                        )}
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Need right:</span>
+                          {Array.from({ length: item.optionCount }, (_, idx) => idx + 1).map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              className={`btn btn-sm ${item.requiredCount === n ? 'btn-gold' : 'btn-ghost'}`}
+                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.74rem' }}
+                              onClick={() => setRequiredCount(item.catIdx, item.clueIdx, n)}
+                            >
+                              {n === 1 ? 'Any 1' : n === item.optionCount ? `All ${n}` : n}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* OPTIONAL SAMPLE PREVIEW (OFF BY DEFAULT TO AVOID SPOILERS) */}
+            {showSamples && sampleClues.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                 {sampleClues.map((s, idx) => (
                   <div
                     key={idx}
