@@ -23,7 +23,6 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
   const [result, setResult] = useState<PdfImportResult | null>(null);
   const [swapped, setSwapped] = useState(false);
   const [showSamples, setShowSamples] = useState(false);
-  const [revealedClueIds, setRevealedClueIds] = useState<Record<string, boolean>>({});
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleFile = async (file: File) => {
@@ -31,7 +30,6 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
     setResult(null);
     setSwapped(false);
     setShowSamples(false);
-    setRevealedClueIds({});
     setParsing(true);
     try {
       const parsed = await importBoardFromPdfFile(file, user);
@@ -48,7 +46,6 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
     setResult(null);
     setSwapped(false);
     setShowSamples(false);
-    setRevealedClueIds({});
     try {
       const parsed = importBoardFromPastedText(pastedText, user);
       setResult(parsed);
@@ -320,64 +317,49 @@ export function PdfImportModal({ user, onImportBoard, onClose }: PdfImportModalP
                   right (answers stay hidden so nothing is spoiled!):
                 </p>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: 200, overflowY: 'auto' }}>
-                  {multiAnswerFlags.map((item) => {
-                    const showingClue = Boolean(revealedClueIds[item.clueId]);
-                    return (
-                      <div
-                        key={item.clueId}
-                        style={{
-                          padding: '0.55rem 0.65rem',
-                          borderRadius: 7,
-                          background: 'hsl(224, 48%, 12%)',
-                          border: '1px solid var(--border-subtle)',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '0.4rem',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>
-                            <span style={{ color: 'var(--gold)' }}>{item.catTitle}</span> &middot; ${item.value}{' '}
-                            <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
-                              ({item.optionCount} answers)
-                            </span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: 240, overflowY: 'auto' }}>
+                  {multiAnswerFlags.map((item) => (
+                    <div
+                      key={item.clueId}
+                      style={{
+                        padding: '0.55rem 0.65rem',
+                        borderRadius: 7,
+                        background: 'hsl(224, 48%, 12%)',
+                        border: '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.4rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>
+                          <span style={{ color: 'var(--gold)' }}>{item.catTitle}</span> &middot; ${item.value}{' '}
+                          <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>
+                            ({item.optionCount} answers)
                           </span>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            style={{ padding: '0.18rem 0.45rem', fontSize: '0.7rem' }}
-                            onClick={() =>
-                              setRevealedClueIds((prev) => ({ ...prev, [item.clueId]: !prev[item.clueId] }))
-                            }
-                          >
-                            {showingClue ? 'Hide Clue' : 'Peek Clue Only'}
-                          </button>
-                        </div>
-
-                        {showingClue && (
-                          <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
-                            Clue: &ldquo;{item.clueText}&rdquo;
-                          </div>
-                        )}
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Need right:</span>
-                          {Array.from({ length: item.optionCount }, (_, idx) => idx + 1).map((n) => (
-                            <button
-                              key={n}
-                              type="button"
-                              className={`btn btn-sm ${item.requiredCount === n ? 'btn-gold' : 'btn-ghost'}`}
-                              style={{ padding: '0.2rem 0.55rem', fontSize: '0.74rem' }}
-                              onClick={() => setRequiredCount(item.catIdx, item.clueIdx, n)}
-                            >
-                              {n === 1 ? 'Any 1' : n === item.optionCount ? `All ${n}` : n}
-                            </button>
-                          ))}
-                        </div>
+                        </span>
                       </div>
-                    );
-                  })}
+
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-primary)', lineHeight: 1.4 }}>
+                        {item.clueText?.trim() ? item.clueText : <em style={{ color: 'var(--text-muted)' }}>(No question text)</em>}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Need right:</span>
+                        {Array.from({ length: item.optionCount }, (_, idx) => idx + 1).map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            className={`btn btn-sm ${item.requiredCount === n ? 'btn-gold' : 'btn-ghost'}`}
+                            style={{ padding: '0.2rem 0.55rem', fontSize: '0.74rem' }}
+                            onClick={() => setRequiredCount(item.catIdx, item.clueIdx, n)}
+                          >
+                            {n === 1 ? 'Any 1' : n === item.optionCount ? `All ${n}` : n}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

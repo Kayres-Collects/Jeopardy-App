@@ -67,7 +67,6 @@ export function BoardStudioPage({
   const [saving, setSaving] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [showMultiFlagsModal, setShowMultiFlagsModal] = useState(false);
-  const [flagPeekClueIds, setFlagPeekClueIds] = useState<Record<string, boolean>>({});
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1032,7 +1031,6 @@ export function BoardStudioPage({
                   const parts = splitMultiAnswers(cl.answer);
                   if (parts.length < 2) return null;
                   const req = Math.min(parts.length, Math.max(1, cl.requiredAnswerCount || 1));
-                  const peek = Boolean(flagPeekClueIds[cl.id]);
                   return (
                     <div
                       key={cl.id}
@@ -1053,23 +1051,11 @@ export function BoardStudioPage({
                             ({parts.length} answers)
                           </span>
                         </span>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ padding: '0.18rem 0.45rem', fontSize: '0.72rem' }}
-                          onClick={() =>
-                            setFlagPeekClueIds((prev) => ({ ...prev, [cl.id]: !prev[cl.id] }))
-                          }
-                        >
-                          {peek ? 'Hide Clue' : 'Peek Clue Only'}
-                        </button>
                       </div>
 
-                      {peek && (
-                        <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontStyle: 'italic' }}>
-                          Clue: &ldquo;{cl.clue}&rdquo;
-                        </div>
-                      )}
+                      <div style={{ fontSize: '0.82rem', color: 'var(--text-primary)', lineHeight: 1.45 }}>
+                        {cl.clue?.trim() ? cl.clue : <em style={{ color: 'var(--text-muted)' }}>(No question text yet)</em>}
+                      </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Need right:</span>
